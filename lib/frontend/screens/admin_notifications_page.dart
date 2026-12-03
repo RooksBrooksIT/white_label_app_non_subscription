@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_detail_screen.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:intl/intl.dart';
@@ -91,7 +93,12 @@ class AdminNotificationsPage extends StatelessWidget {
                         DateTime.now(),
                     seen: data['seen'] ?? false,
                     type: data['type'],
-                    bookingId: data['bookingId'],
+                    bookingId: (data['bookingId'] ??
+                            data['ticketId'] ??
+                            data['ticketNumber'] ??
+                            data['ticket_id'])
+                        ?.toString(),
+                    reminderId: data['reminderId']?.toString(),
                     customerName: data['customerName'],
                     audience: data['audience'],
                   ),
@@ -280,6 +287,8 @@ class AdminNotificationsPage extends StatelessWidget {
         return Icons.calendar_today_rounded;
       case 'subscription_expiry':
         return Icons.warning_amber_rounded;
+      case 'product_renewal_reminder':
+        return Icons.notifications_active_rounded;
       default:
         return Icons.notifications_rounded;
     }
@@ -297,13 +306,53 @@ class AdminNotificationsPage extends StatelessWidget {
       );
     }
 
-    final bookingId = notification.bookingId;
-    if (bookingId != null && bookingId.toString().isNotEmpty) {
+    if (notification.type == 'product_renewal_reminder' ||
+        (notification.reminderId != null &&
+            notification.reminderId!.isNotEmpty)) {
+      final remId = notification.reminderId ?? '';
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (context) =>
-              AdminPage_CusDetails(statusFilter: "", searchQuery: bookingId),
+          builder: (context) => remId.isNotEmpty
+              ? ReminderDetailScreen(reminderId: remId)
+              : const ReminderDashboardScreen(),
+        ),
+      );
+      return;
+    }
+
+    final bookingId = (notification.bookingId ?? '').trim();
+    if (bookingId.isNotEmpty) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => AdminPage_CusDetails(
+            statusFilter: "",
+            initialTicketId: bookingId,
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (isTicketNotificationEvent(notification.type, '')) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => const AdminPage_CusDetails(statusFilter: ""),
+        ),
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'This notification does not reference a specific ticket ID.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w500),
+          ),
+          backgroundColor: const Color(0xFF334155),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       );
     }

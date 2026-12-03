@@ -17,6 +17,8 @@ import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.d
 import 'package:subscription_rooks_app/frontend/screens/customer_notifications_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_notifications_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_feedback_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_detail_screen.dart';
 import 'package:subscription_rooks_app/subscription/plan_expired_screen.dart';
 import 'package:subscription_rooks_app/utils/logger_util.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
@@ -105,6 +107,88 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 }
 
+/// Extracts a ticket/booking ID from a push or in-app notification payload.
+String extractNotificationTicketId(Map<String, dynamic> data) {
+  final candidates = [
+    data['bookingId'],
+    data['ticketId'],
+    data['ticketNumber'],
+    data['ticket_id'],
+    data['ticketNo'],
+  ];
+  for (final raw in candidates) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isNotEmpty &&
+        s.toLowerCase() != 'null' &&
+        s.toLowerCase() != 'n/a') {
+      return s;
+    }
+  }
+  return '';
+}
+
+/// Resolves the intended recipient role (`'admin'`, `'engineer'`, or `'customer'`)
+/// from a notification payload without misrouting helper assignments.
+String resolveNotificationAudienceRole(Map<String, dynamic> data) {
+  final audience = (data['audience'] ?? '').toString().toLowerCase().trim();
+  if (audience == 'engineer' || audience == 'helper') return 'engineer';
+  if (audience == 'customer') return 'customer';
+  if (audience == 'admin') return 'admin';
+
+  final role = (data['role'] ?? '').toString().toLowerCase().trim();
+  if (role == 'engineer' || role == 'helper') return 'engineer';
+  if (role == 'customer') return 'customer';
+  if (role == 'admin') return 'admin';
+
+  final type = (data['type'] ?? data['notificationType'] ?? '')
+      .toString()
+      .toLowerCase()
+      .trim();
+  if (type == 'new_assignment' ||
+      type == 'visit_scheduled' ||
+      type == 'visit_rescheduled' ||
+      type == 'helper_assigned' ||
+      type == 'ticket_reassigned' ||
+      type == 'engineer_notifications') {
+    return 'engineer';
+  }
+  if (type == 'ticket_completed_feedback' || type == 'customer_notifications') {
+    return 'customer';
+  }
+  if ((data['engineerName'] ?? '').toString().trim().isNotEmpty &&
+      (data['customerId'] ?? '').toString().trim().isEmpty) {
+    return 'engineer';
+  }
+  return 'admin';
+}
+
+/// Returns true if the notification relates to a ticket lifecycle event.
+bool isTicketNotificationEvent(String? rawType, String ticketId) {
+  if (ticketId.trim().isNotEmpty) return true;
+  final type = (rawType ?? '').toLowerCase().trim();
+  const ticketEventTypes = <String>{
+    'new_ticket',
+    'new_assignment',
+    'ticket_assigned',
+    'engineer_assigned',
+    'ticket_update',
+    'ticket_updated',
+    'ticket_reassigned',
+    'status_update',
+    'engineer_status_update',
+    'ticket_acknowledged',
+    'visit_scheduled',
+    'visit_rescheduled',
+    'helper_assigned',
+    'order_delivered',
+    'ticket_canceled',
+    'ticket_cancelled',
+    'ticket_completed',
+    'ticket_completed_feedback',
+  };
+  return ticketEventTypes.contains(type);
+}
+
 class NotificationService {
   // Android Notification Channels
   static const String channelServnex = 'servnex_channel';
@@ -121,6 +205,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   String? _pendingNotificationPayload;
+  bool _isNavigationReady = false;
   String? _currentRegisteredRole;
   String? _currentRegisteredUserId;
   String? _currentRegisteredToken;
@@ -143,12 +228,23 @@ class NotificationService {
     return false;
   }
 
+  /// Tracks recent in-app alerts so Firestore and FCM listeners do not pop duplicates.
+  bool checkAndMarkRecentEvent(String? key) => _isDuplicateNotification(key);
+
   bool get hasPendingNotification => _pendingNotificationPayload != null;
 
   NotificationService._internal();
 
+  /// Marks navigation as ready after SplashScreen completes routing and consumes
+  /// any queued cold-start notification payload.
+  void markNavigationReadyAndConsumePending() {
+    _isNavigationReady = true;
+    consumePendingNotification();
+  }
+
   /// Consumes and deep-links any pending notification once session & tenant are ready
   void consumePendingNotification() {
+    _isNavigationReady = true;
     if (_pendingNotificationPayload != null) {
       final payload = _pendingNotificationPayload;
       _pendingNotificationPayload = null;
@@ -287,17 +383,33 @@ class NotificationService {
       _handleNotificationResponse(_encodeRemoteMessageData(message));
     });
 
-    // 7. Handle app opened from notification (Terminated state)
-    _fcm.getInitialMessage().then((RemoteMessage? message) {
-      if (message != null) {
+    // 7. Capture terminated-state notification launches (FCM or Local Notification)
+    // and queue until SplashScreen finishes session & tenant initialization.
+    try {
+      final RemoteMessage? initialMessage = await _fcm
+          .getInitialMessage()
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      if (initialMessage != null) {
         LoggerUtil.i(
-          "App opened from notification (terminated): ${message.notification?.title}",
+          "App opened from FCM notification (terminated): ${initialMessage.notification?.title}",
         );
-        final payload = _encodeRemoteMessageData(message);
-        _pendingNotificationPayload = payload;
-        _handleNotificationResponse(payload);
+        _pendingNotificationPayload = _encodeRemoteMessageData(initialMessage);
+      } else {
+        final launchDetails = await _localNotifications
+            .getNotificationAppLaunchDetails()
+            .timeout(const Duration(seconds: 2), onTimeout: () => null);
+        if ((launchDetails?.didNotificationLaunchApp ?? false) &&
+            launchDetails?.notificationResponse?.payload != null) {
+          LoggerUtil.i(
+            "App opened from local notification (terminated)",
+          );
+          _pendingNotificationPayload =
+              launchDetails!.notificationResponse!.payload;
+        }
       }
-    });
+    } catch (e) {
+      LoggerUtil.w("Error checking terminated-state notification launch: $e");
+    }
 
     // 8. Get initial token
     try {
@@ -345,19 +457,19 @@ class NotificationService {
       final data = _parsePayload(payload);
       final navState =
           SubscriptionExpiryService.instance.navigatorKey.currentState;
-      if (navState == null) {
+      if (!_isNavigationReady || navState == null) {
         LoggerUtil.w(
-          "Navigator key not ready for notification deep linking - queuing payload",
+          "Navigator or session not ready for notification deep linking - queuing payload",
         );
         _pendingNotificationPayload = payload;
         return;
       }
 
-      final bookingId = (data['bookingId'] ?? data['ticketId'])?.toString();
+      final bookingId = extractNotificationTicketId(data);
       final type = (data['type'] ?? data['notificationType'])?.toString();
-      final role = (data['role'] ?? data['audience'])?.toString() ?? 'admin';
+      final role = resolveNotificationAudienceRole(data);
 
-      if (bookingId != null && bookingId.isNotEmpty) {
+      if (bookingId.isNotEmpty) {
         if (role == 'customer') {
           if (type == 'ticket_completed_feedback') {
             navState.push(
@@ -386,25 +498,14 @@ class NotificationService {
           );
           return;
         } else if (role == 'engineer') {
-          final user = FirebaseAuth.instance.currentUser;
-          navState.push(
-            MaterialPageRoute(
-              builder: (_) => EngineerPage(
-                userEmail: user?.email ?? '',
-                userName:
-                    data['engineerName'] ?? user?.displayName ?? 'Engineer',
-                userId: user?.uid,
-                notificationData: data,
-              ),
-            ),
-          );
+          _navigateToEngineerTicket(navState, data, bookingId);
           return;
         } else {
           navState.push(
             MaterialPageRoute(
               builder: (_) => AdminPage_CusDetails(
                 statusFilter: "",
-                searchQuery: bookingId,
+                initialTicketId: bookingId,
               ),
             ),
           );
@@ -450,9 +551,31 @@ class NotificationService {
         return;
       }
 
-      if (type == 'new_ticket' ||
-          type == 'notification' ||
-          data['audience'] == 'admin') {
+      if (type == 'product_renewal_reminder' ||
+          data['screen'] == 'reminder_detail' ||
+          (data['reminderId'] != null &&
+              data['reminderId'].toString().isNotEmpty)) {
+        final remId = data['reminderId']?.toString() ?? '';
+        navState.push(
+          MaterialPageRoute(
+            builder: (_) => remId.isNotEmpty
+                ? ReminderDetailScreen(reminderId: remId)
+                : const ReminderDashboardScreen(),
+          ),
+        );
+        return;
+      }
+
+      if (isTicketNotificationEvent(type, '') && role == 'admin') {
+        navState.push(
+          MaterialPageRoute(
+            builder: (_) => const AdminPage_CusDetails(statusFilter: ""),
+          ),
+        );
+        return;
+      }
+
+      if (type == 'notification' || data['audience'] == 'admin') {
         navState.push(
           MaterialPageRoute(builder: (_) => const AdminNotificationsPage()),
         );
@@ -460,6 +583,129 @@ class NotificationService {
       }
     } catch (e) {
       LoggerUtil.e("Error navigating from notification response: $e");
+    }
+  }
+
+  /// Resolves a ticket snapshot across Admin_ticket_entry, Raised_tickets, and Admin_details
+  /// by document ID first, then falling back to a bookingId/ticketId field query.
+  Future<DocumentSnapshot?> fetchTicketSnapshotById(
+    String bookingId, {
+    String? tenantId,
+  }) async {
+    final cleanId = bookingId.trim();
+    if (cleanId.isEmpty) return null;
+
+    for (final colName in const [
+      'Admin_ticket_entry',
+      'Raised_tickets',
+      'Admin_details',
+    ]) {
+      try {
+        final col = FirestoreService.instance.collection(
+          colName,
+          tenantId: tenantId,
+        );
+        final docSnap = await col.doc(cleanId).get();
+        if (docSnap.exists && docSnap.data() != null) {
+          return docSnap;
+        }
+        final querySnap = await col
+            .where('bookingId', isEqualTo: cleanId)
+            .limit(1)
+            .get();
+        if (querySnap.docs.isNotEmpty) {
+          return querySnap.docs.first;
+        }
+      } catch (e) {
+        LoggerUtil.w("Ticket lookup failed in $colName for #$cleanId: $e");
+      }
+    }
+    return null;
+  }
+
+  Future<void> _navigateToEngineerTicket(
+    NavigatorState navState,
+    Map<String, dynamic> data,
+    String bookingId,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final user = FirebaseAuth.instance.currentUser;
+      final savedName = (prefs.getString('engineerName') ?? '').trim();
+      final payloadName = (data['engineerName'] ?? '').toString().trim();
+      final engName = savedName.isNotEmpty
+          ? savedName
+          : (payloadName.isNotEmpty
+              ? payloadName
+              : (user?.displayName ?? 'Engineer'));
+      final engId = (prefs.getString('engineerUserId') ?? user?.uid ?? '')
+          .trim();
+      final engEmail =
+          (prefs.getString('engineerEmail') ?? user?.email ?? '').trim();
+      final effectiveTenant = (data['tenantId']?.toString().trim().isNotEmpty ??
+              false)
+          ? data['tenantId'].toString().trim()
+          : (ThemeService.instance.databaseName.isNotEmpty
+              ? ThemeService.instance.databaseName
+              : (prefs.getString('tenantId') ?? ''));
+
+      final notifId = (data['notificationId'] ??
+              data['docId'] ??
+              data['eventId'] ??
+              '')
+          .toString()
+          .trim();
+      if (notifId.isNotEmpty && effectiveTenant.isNotEmpty) {
+        FirestoreService.instance
+            .collection('notifications', tenantId: effectiveTenant)
+            .doc(notifId)
+            .update({'seen': true, 'processed': true})
+            .catchError((_) {});
+      }
+
+      final ticketDoc = await fetchTicketSnapshotById(
+        bookingId,
+        tenantId: effectiveTenant.isNotEmpty ? effectiveTenant : null,
+      );
+
+      if (!navState.mounted) return;
+
+      if (ticketDoc != null && ticketDoc.data() != null) {
+        final booking = AdminDetails.fromFirestore(ticketDoc);
+        navState.push(
+          MaterialPageRoute(
+            builder: (_) => TicketDetailScreen(
+              booking: booking,
+              userName: engName,
+              userId: engId,
+            ),
+          ),
+        );
+        return;
+      }
+
+      final ctx = navState.context;
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Ticket #$bookingId details are no longer available.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      navState.push(
+        MaterialPageRoute(
+          builder: (_) => EngineerNotificationsPage(
+            engineerName: engName,
+            engineerId: engId,
+            userEmail: engEmail,
+          ),
+        ),
+      );
+    } catch (e) {
+      LoggerUtil.e("Error opening engineer ticket from notification: $e");
     }
   }
 
@@ -541,11 +787,11 @@ class NotificationService {
       return;
     }
 
-    final notifKey = message.messageId ??
-        message.data['eventId'] ??
+    final notifKey = message.data['eventId'] ??
         message.data['notificationId'] ??
+        message.messageId ??
         "${message.data['bookingId']}_${message.data['type']}_${message.data['status']}";
-    if (_isDuplicateNotification(notifKey)) {
+    if (_isDuplicateNotification(notifKey?.toString())) {
       LoggerUtil.d("Skipping duplicate foreground push: $notifKey");
       return;
     }
@@ -617,9 +863,14 @@ class NotificationService {
         type == 'new_assignment' ||
         type == 'ticket_assigned' ||
         type == 'engineer_assigned' ||
+        type == 'ticket_updated' ||
+        type == 'ticket_update' ||
+        type == 'ticket_reassigned' ||
         type == 'visit_scheduled' ||
         type == 'visit_rescheduled' ||
+        type == 'helper_assigned' ||
         type == 'ticket_cancelled' ||
+        type == 'product_renewal_reminder' ||
         type == 'urgent' ||
         type == 'otp') {
       return channelHighImportance;
@@ -652,7 +903,9 @@ class NotificationService {
   }
 
   AndroidNotificationCategory _resolveCategory(String? type) {
-    if (type == 'subscription_expiry' || type == 'plan_expired') {
+    if (type == 'subscription_expiry' ||
+        type == 'plan_expired' ||
+        type == 'product_renewal_reminder') {
       return AndroidNotificationCategory.reminder;
     }
     if (type == 'new_ticket' || type == 'new_assignment') {
@@ -952,6 +1205,34 @@ class NotificationService {
     }
   }
 
+  bool _matchesEngineerNotification(
+    Map<String, dynamic> d,
+    String engName,
+    String engId,
+  ) {
+    final docEngName =
+        (d['engineerName'] ?? '').toString().trim().toLowerCase();
+    final docHelperName =
+        (d['helperName'] ?? d['Helper1'] ?? '').toString().trim().toLowerCase();
+    final docEngId =
+        (d['engineerId'] ?? d['userId'] ?? '').toString().trim().toLowerCase();
+
+    if (docEngName.isEmpty && docEngId.isEmpty && docHelperName.isEmpty) {
+      return true;
+    }
+    if (engName.isNotEmpty &&
+        (docEngName == engName || docHelperName == engName)) {
+      return true;
+    }
+    if (engId.isNotEmpty &&
+        (docEngId == engId ||
+            docEngName == engId ||
+            docHelperName == engId)) {
+      return true;
+    }
+    return false;
+  }
+
   /// Stream of engineer notifications
   Stream<List<Map<String, dynamic>>> getEngineerNotificationsStream(
     String tenantId, {
@@ -975,23 +1256,7 @@ class NotificationService {
                 if (type == 'test' || title.contains('test notification')) {
                   return false;
                 }
-
-                final docEngName =
-                    (d['engineerName'] ?? '').toString().trim().toLowerCase();
-                final docEngId =
-                    (d['engineerId'] ?? d['userId'] ?? '')
-                        .toString()
-                        .trim()
-                        .toLowerCase();
-
-                // If doc has no specific engineer target, or matches name or id
-                if (docEngName.isEmpty && docEngId.isEmpty) return true;
-                if (engName.isNotEmpty && docEngName == engName) return true;
-                if (engId.isNotEmpty &&
-                    (docEngId == engId || docEngName == engId)) {
-                  return true;
-                }
-                return false;
+                return _matchesEngineerNotification(d, engName, engId);
               })
               .map((doc) {
                 final data = doc.data();
@@ -1004,8 +1269,8 @@ class NotificationService {
             final tsA = a['timestamp'] as Timestamp?;
             final tsB = b['timestamp'] as Timestamp?;
             if (tsA == null && tsB == null) return 0;
-            if (tsA == null) return 1;
-            if (tsB == null) return -1;
+            if (tsA == null) return -1;
+            if (tsB == null) return 1;
             return tsB.compareTo(tsA); // Descending (newest first)
           });
           return docs;
@@ -1046,21 +1311,7 @@ class NotificationService {
 
       final batch = FirebaseFirestore.instance.batch();
       for (var doc in query.docs) {
-        final d = doc.data();
-        final docEngName =
-            (d['engineerName'] ?? '').toString().trim().toLowerCase();
-        final docEngId =
-            (d['engineerId'] ?? d['userId'] ?? '').toString().trim().toLowerCase();
-
-        bool matches = false;
-        if (docEngName.isEmpty && docEngId.isEmpty) matches = true;
-        if (engName.isNotEmpty && docEngName == engName) matches = true;
-        if (engId.isNotEmpty &&
-            (docEngId == engId || docEngName == engId)) {
-          matches = true;
-        }
-
-        if (matches) {
+        if (_matchesEngineerNotification(doc.data(), engName, engId)) {
           batch.update(doc.reference, {'seen': true});
         }
       }

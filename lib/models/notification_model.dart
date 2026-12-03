@@ -8,6 +8,7 @@ class NotificationModel {
   final bool seen;
   final String? type;
   final String? bookingId;
+  final String? reminderId;
   final String? customerName;
   final String? audience;
 
@@ -19,6 +20,7 @@ class NotificationModel {
     required this.seen,
     this.type,
     this.bookingId,
+    this.reminderId,
     this.customerName,
     this.audience,
   });
@@ -33,6 +35,7 @@ class NotificationModel {
       seen: data['seen'] ?? false,
       type: data['type'],
       bookingId: data['bookingId'],
+      reminderId: data['reminderId'],
       customerName: data['customerName'],
       audience: data['audience'],
     );

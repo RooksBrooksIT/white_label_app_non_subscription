@@ -5,7 +5,6 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
-import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/models/notification_model.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_dashboard_page.dart';
@@ -316,50 +315,58 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    // Type Tag
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: typeInfo.backgroundColor,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        typeInfo.label,
-                        style: GoogleFonts.inter(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: typeInfo.color,
-                          letterSpacing: 0.5,
-                        ),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: typeInfo.backgroundColor,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              typeInfo.label,
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: typeInfo.color,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                          if (notification.bookingId != null &&
+                              notification.bookingId!.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: const Color(0xFFE2E8F0),
+                                ),
+                              ),
+                              child: Text(
+                                '#${notification.bookingId}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    if (notification.bookingId != null &&
-                        notification.bookingId!.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Text(
-                          '#${notification.bookingId}',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFF334155),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     // Timestamp
                     Text(
                       _formatDate(notification.timestamp),
@@ -502,35 +509,23 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
     });
 
     try {
-      // Check Admin_ticket_entry first
-      var doc =
-          await FirestoreService.instance
-              .collection('Admin_ticket_entry')
-              .doc(bookingId)
-              .get();
-
-      // Fallback to Admin_details if not in Admin_ticket_entry
-      if (!doc.exists) {
-        doc =
-            await FirestoreService.instance
-                .collection('Admin_details')
-                .doc(bookingId)
-                .get();
-      }
+      final doc = await NotificationService.instance.fetchTicketSnapshotById(
+        bookingId,
+        tenantId: tenantId.isNotEmpty ? tenantId : null,
+      );
 
       if (!mounted) return;
 
-      if (doc.exists && doc.data() != null) {
+      if (doc != null && doc.exists && doc.data() != null) {
         final booking = AdminDetails.fromFirestore(doc);
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder:
-                (_) => TicketDetailScreen(
-                  booking: booking,
-                  userName: widget.engineerName,
-                  userId: widget.engineerId ?? '',
-                ),
+            builder: (_) => TicketDetailScreen(
+              booking: booking,
+              userName: widget.engineerName,
+              userId: widget.engineerId ?? '',
+            ),
           ),
         );
       } else {
@@ -612,6 +607,20 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
           color: const Color(0xFF8B5CF6),
           backgroundColor: const Color(0xFFF5F3FF),
         );
+      case 'visit_rescheduled':
+        return _TypeInfo(
+          label: 'RESCHEDULED',
+          icon: LucideIcons.calendarClock,
+          color: const Color(0xFF7C3AED),
+          backgroundColor: const Color(0xFFF5F3FF),
+        );
+      case 'ticket_reassigned':
+        return _TypeInfo(
+          label: 'REASSIGNED',
+          icon: LucideIcons.arrowLeftRight,
+          color: const Color(0xFFD97706),
+          backgroundColor: const Color(0xFFFFFBEB),
+        );
       case 'helper_assigned':
         return _TypeInfo(
           label: 'HELPER ASSIGNED',
@@ -619,10 +628,12 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
           color: const Color(0xFF0D9488),
           backgroundColor: const Color(0xFFF0FDFA),
         );
+      case 'ticket_updated':
+      case 'ticket_update':
       case 'status_update':
       case 'engineer_status_update':
         return _TypeInfo(
-          label: 'UPDATE',
+          label: 'TICKET UPDATED',
           icon: LucideIcons.refreshCw,
           color: const Color(0xFF0284C7),
           backgroundColor: const Color(0xFFF0F9FF),

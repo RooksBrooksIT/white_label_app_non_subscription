@@ -137,9 +137,7 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (NotificationService.instance.hasPendingNotification) {
-        NotificationService.instance.consumePendingNotification();
-      }
+      NotificationService.instance.markNavigationReadyAndConsumePending();
       // Check for available optional update once target screen is mounted
       AppUpdateService.instance.checkForUpdate();
     });

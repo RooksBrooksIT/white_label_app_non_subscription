@@ -196,8 +196,24 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
         body: Stack(
           children: [
             _buildMap(),
-            _buildTopOverlay(),
-            _buildNavigationInfoOverlay(),
+            Positioned(
+              top: 12,
+              left: 16,
+              right: 16,
+              child: SafeArea(
+                bottom: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildTopOverlay(),
+                    if (_navigatingBookingId != null) ...[
+                      const SizedBox(height: 10),
+                      _buildNavigationInfoOverlay(),
+                    ],
+                  ],
+                ),
+              ),
+            ),
             _buildFloatingControls(),
           ],
         ),
@@ -304,24 +320,31 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
               color: ProfessionalTheme.primary(context).withValues(alpha: 0.2),
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _isOnline ? Icons.circle : Icons.circle_outlined,
-                size: 10,
-                color: _isOnline ? ProfessionalTheme.success : Colors.grey,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                widget.engineerName,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: ProfessionalTheme.primary(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 108),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _isOnline ? Icons.circle : Icons.circle_outlined,
+                  size: 10,
+                  color: _isOnline ? ProfessionalTheme.success : Colors.grey,
                 ),
-              ),
-            ],
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    widget.engineerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: ProfessionalTheme.primary(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 4),
@@ -359,134 +382,139 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
 
   Widget _buildTopOverlay() {
     final primary = Theme.of(context).primaryColor;
-    return Positioned(
-      top: 14,
-      left: 16,
-      right: 16,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            // Status Indicator Pill
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          // Status Indicator Pill
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: _isOnline
+                  ? const Color(0xFFECFDF5)
+                  : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
                 color: _isOnline
-                    ? const Color(0xFFECFDF5)
-                    : const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: _isOnline
-                      ? const Color(0xFFA7F3D0)
-                      : const Color(0xFFCBD5E1),
+                    ? const Color(0xFFA7F3D0)
+                    : const Color(0xFFCBD5E1),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: _isOnline
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFF64748B),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _isOnline ? 'Online' : 'Offline',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: _isOnline
+                        ? const Color(0xFF047857)
+                        : const Color(0xFF64748B),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Refresh Button
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: _isOnline ? _refreshLocation : null,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.refresh_rounded, size: 16, color: primary),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Refresh',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: _isOnline
-                          ? const Color(0xFF10B981)
-                          : const Color(0xFF64748B),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _isOnline ? 'Online' : 'Offline',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: _isOnline
-                          ? const Color(0xFF047857)
-                          : const Color(0xFF64748B),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Spacer(),
+              const SizedBox(width: 8),
 
-            // Refresh Button
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: _isOnline ? _refreshLocation : null,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
+              // Check In / Out Button
+              ElevatedButton.icon(
+                onPressed: _isTogglingStatus ? null : _toggleOnlineStatus,
+                icon: Icon(
+                  _isOnline ? Icons.logout_rounded : Icons.login_rounded,
+                  size: 15,
+                ),
+                label: Text(
+                  _isOnline ? 'Check Out' : 'Check In',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _isOnline
+                      ? const Color(0xFFE11D48)
+                      : primary,
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
-                    vertical: 8,
+                    vertical: 9,
                   ),
-                  decoration: BoxDecoration(
-                    color: primary.withValues(alpha: 0.08),
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.refresh_rounded, size: 16, color: primary),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Refresh',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: primary,
-                        ),
-                      ),
-                    ],
-                  ),
+                  elevation: 0,
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-
-            // Check In / Out Button
-            ElevatedButton.icon(
-              onPressed: _isTogglingStatus ? null : _toggleOnlineStatus,
-              icon: Icon(
-                _isOnline ? Icons.logout_rounded : Icons.login_rounded,
-                size: 15,
-              ),
-              label: Text(
-                _isOnline ? 'Check Out' : 'Check In',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _isOnline
-                    ? const Color(0xFFE11D48)
-                    : primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                elevation: 0,
-              ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -608,49 +636,52 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
   Widget _buildFloatingControls() {
     final primary = Theme.of(context).primaryColor;
     return Positioned(
-      bottom: 24,
+      bottom: 16,
       right: 16,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          // Recenter / My Location FAB
-          FloatingActionButton.small(
-            heroTag: 'recenter_location',
-            onPressed: _centerOnMe,
-            backgroundColor: Colors.white,
-            foregroundColor: primary,
-            elevation: 4,
-            child: const Icon(Icons.my_location_rounded, size: 20),
-          ),
-          const SizedBox(height: 12),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            // Recenter / My Location FAB
+            FloatingActionButton.small(
+              heroTag: 'recenter_location',
+              onPressed: _centerOnMe,
+              backgroundColor: Colors.white,
+              foregroundColor: primary,
+              elevation: 4,
+              child: const Icon(Icons.my_location_rounded, size: 20),
+            ),
+            const SizedBox(height: 12),
 
-          // Assigned Tickets FAB
-          FloatingActionButton.extended(
-            heroTag: 'assigned_tickets',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => AssignedTicketsScreen(
-                    engineerName: widget.engineerName,
+            // Assigned Tickets FAB
+            FloatingActionButton.extended(
+              heroTag: 'assigned_tickets',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => AssignedTicketsScreen(
+                      engineerName: widget.engineerName,
+                    ),
                   ),
-                ),
-              );
-            },
-            backgroundColor: primary,
-            foregroundColor: Colors.white,
-            elevation: 6,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+                );
+              },
+              backgroundColor: primary,
+              foregroundColor: Colors.white,
+              elevation: 6,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              icon: const Icon(Icons.assignment_rounded, size: 18),
+              label: const Text(
+                'Assigned Tickets',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+              ),
             ),
-            icon: const Icon(Icons.assignment_rounded, size: 18),
-            label: const Text(
-              'Assigned Tickets',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -665,74 +696,70 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
         ? null
         : (_routeDurationSeconds! / 60.0);
 
-    return Positioned(
-      left: 16,
-      right: 16,
-      bottom: 280,
-      child: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: ProfessionalTheme.surface(context),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: ProfessionalTheme.borderLight(context)),
-            boxShadow: ProfessionalTheme.elevatedShadow,
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: ProfessionalTheme.surface(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: ProfessionalTheme.borderLight(context)),
+        boxShadow: ProfessionalTheme.elevatedShadow,
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: ProfessionalTheme.primaryExtraLight(context),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              Icons.navigation_rounded,
+              color: ProfessionalTheme.primary(context),
+            ),
           ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: ProfessionalTheme.primaryExtraLight(context),
-                  borderRadius: BorderRadius.circular(14),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Navigation active',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w900,
+                    color: ProfessionalTheme.textPrimary(context),
+                  ),
                 ),
-                child: Icon(
-                  Icons.navigation_rounded,
-                  color: ProfessionalTheme.primary(context),
+                const SizedBox(height: 4),
+                Text(
+                  [
+                    if (distanceKm != null)
+                      '${distanceKm.toStringAsFixed(1)} km',
+                    if (durationMin != null)
+                      '${durationMin.round()} min ETA',
+                    if (_isFetchingRoute) 'Updating route…',
+                  ].join(' • '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ProfessionalTheme.textSecondary(context),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Navigation active',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        color: ProfessionalTheme.textPrimary(context),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      [
-                        if (distanceKm != null)
-                          '${distanceKm.toStringAsFixed(1)} km',
-                        if (durationMin != null)
-                          '${durationMin.round()} min ETA',
-                        if (_isFetchingRoute) 'Updating route…',
-                      ].join(' • '),
-                      style: TextStyle(
-                        color: ProfessionalTheme.textSecondary(context),
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: _stopNavigation,
-                style: TextButton.styleFrom(
-                  foregroundColor: ProfessionalTheme.error,
-                  textStyle: const TextStyle(fontWeight: FontWeight.w900),
-                ),
-                child: const Text('Stop'),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+          TextButton(
+            onPressed: _stopNavigation,
+            style: TextButton.styleFrom(
+              foregroundColor: ProfessionalTheme.error,
+              textStyle: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+            child: const Text('Stop'),
+          ),
+        ],
       ),
     );
   }

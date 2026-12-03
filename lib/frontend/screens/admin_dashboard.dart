@@ -38,6 +38,9 @@ import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/contact_us_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_notifications_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_ratings_page.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/create_edit_reminder_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
+import 'package:subscription_rooks_app/services/reminder_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/services/app_tour_service.dart';
 import 'package:subscription_rooks_app/widgets/interactive_tour/tour_step_model.dart';
@@ -67,6 +70,7 @@ class _admindashboardState extends State<admindashboard> {
   bool _hasAttendanceFeature = true;
   bool _hasBarcodeFeature = true;
   bool _hasGeoLocationFeature = true;
+  bool _hasRemindersFeature = false;
   StreamSubscription<QuerySnapshot>? _adminNotificationSubscription;
   File? _cachedLogoFile;
 
@@ -299,6 +303,10 @@ class _admindashboardState extends State<admindashboard> {
                       _hasBarcodeFeature = data['barcode'] as bool? ?? true;
                       _hasGeoLocationFeature =
                           data['geoLocation'] as bool? ?? true;
+                      _hasRemindersFeature =
+                          ReminderService.evaluateSubscriptionMap(
+                            data,
+                          ).eligible;
 
                       final expiresAt = data['expiresAt'];
                       if (expiresAt != null) {
@@ -903,6 +911,57 @@ class _admindashboardState extends State<admindashboard> {
         ],
       ),
       DomainModel(
+        id: 'reminders',
+        title: 'Reminders',
+        description:
+            'Track software, AMC, services, licenses, certificates & equipment maintenance',
+        icon: Icons.notifications_active_rounded,
+        backgroundColor: const Color(0xFFEEF2FF),
+        iconColor: const Color(0xFF4F46E5),
+        textColor: const Color(0xFF3730A3),
+        badgeText: _hasRemindersFeature
+            ? 'Renewals & Alerts'
+            : 'Platinum Feature',
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => const ReminderDashboardScreen(),
+            ),
+          );
+        },
+        items: [
+          DomainSubItem(
+            title: 'Reminder Dashboard',
+            subtitle: 'View upcoming, due soon, notified & renewal status',
+            icon: Icons.dashboard_customize_rounded,
+            iconColor: const Color(0xFF4F46E5),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const ReminderDashboardScreen(),
+                ),
+              );
+            },
+          ),
+          DomainSubItem(
+            title: 'Create Reminder',
+            subtitle: 'Schedule custom product, AMC or maintenance alerts',
+            icon: Icons.add_alarm_rounded,
+            iconColor: const Color(0xFF0284C7),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const CreateEditReminderScreen(),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      DomainModel(
         id: 'contact_us',
         title: 'Contact Us',
         description: 'Get help and support',
@@ -1238,6 +1297,63 @@ class _admindashboardState extends State<admindashboard> {
                         ),
                       );
                     },
+                  ),
+                if (domain.id == 'reminders' && _hasRemindersFeature)
+                  StreamBuilder<int>(
+                    stream: ReminderService.instance
+                        .streamActiveRemindersCount(
+                          tenantId: ThemeService.instance.databaseName,
+                        ),
+                    builder: (context, snapshot) {
+                      final count = snapshot.data ?? 0;
+                      if (count == 0) return const SizedBox.shrink();
+                      return Positioned(
+                        top: 0,
+                        right: 0,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF4F46E5),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.white, width: 1.5),
+                          ),
+                          child: Text(
+                            '$count',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                if (domain.id == 'reminders' && !_hasRemindersFeature)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEEF2FF),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF4F46E5).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.lock_outline_rounded,
+                        size: 13,
+                        color: Color(0xFF4F46E5),
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -1648,7 +1764,7 @@ class _admindashboardState extends State<admindashboard> {
                       MaterialPageRoute(
                         builder: (context) => AdminPage_CusDetails(
                           statusFilter: "",
-                          searchQuery: count == 1 && bookingId.isNotEmpty
+                          initialTicketId: count == 1 && bookingId.isNotEmpty
                               ? bookingId
                               : null,
                         ),
@@ -1751,6 +1867,23 @@ class _admindashboardState extends State<admindashboard> {
                   onTap: () {
                     Navigator.pop(context);
                     _showManageSubscriptionSheet();
+                  },
+                ),
+                _buildDrawerTile(
+                  icon: Icons.notifications_active_rounded,
+                  title: 'Reminders',
+                  subtitle: _hasRemindersFeature
+                      ? 'Renewals, Licenses & Maintenance'
+                      : 'Available on Platinum / Free Trial',
+                  iconColor: const Color(0xFF4F46E5),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const ReminderDashboardScreen(),
+                      ),
+                    );
                   },
                 ),
                 const SizedBox(height: 20),
