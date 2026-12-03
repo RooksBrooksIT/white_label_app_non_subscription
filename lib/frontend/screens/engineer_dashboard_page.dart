@@ -4313,6 +4313,28 @@ class _EngineerPageState extends State<EngineerPage> {
 
   Widget _buildBottomNavigationBar() {
     final primary = Theme.of(context).primaryColor;
+    final isPrimaryDark =
+        ThemeData.estimateBrightnessForColor(primary) == Brightness.dark;
+    final barStart = primary;
+    final barEnd = isPrimaryDark
+        ? (Color.lerp(primary, Colors.black, 0.24) ?? primary)
+        : (Color.lerp(primary, Colors.black, 0.12) ?? primary);
+
+    final activePillColor = isPrimaryDark
+        ? Colors.white
+        : (HSLColor.fromColor(primary).lightness > 0.7
+              ? (Color.lerp(primary, const Color(0xFF0F172A), 0.85) ??
+                    const Color(0xFF0F172A))
+              : HSLColor.fromColor(primary).withLightness(0.18).toColor());
+    final activeForegroundColor = isPrimaryDark
+        ? (primary.computeLuminance() > 0.18
+              ? (Color.lerp(primary, Colors.black, 0.28) ?? primary)
+              : primary)
+        : Colors.white;
+    final inactiveForegroundColor = isPrimaryDark
+        ? Colors.white.withValues(alpha: 0.88)
+        : const Color(0xFF0F172A).withValues(alpha: 0.80);
+
     final navItems = [
       {'icon': Icons.grid_view_rounded, 'label': 'Dashboard', 'index': 0},
       {'icon': Icons.assignment_rounded, 'label': 'Bookings', 'index': 1},
@@ -4321,25 +4343,33 @@ class _EngineerPageState extends State<EngineerPage> {
       {'icon': Icons.person_rounded, 'label': 'Profile', 'index': 3},
     ];
 
-    return Container(
-      key: _engBottomNavKey,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black12,
-            blurRadius: 16,
-            offset: Offset(0, -4),
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+      child: Container(
+        key: _engBottomNavKey,
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [barStart, barEnd],
           ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          borderRadius: BorderRadius.circular(34),
+          border: isPrimaryDark
+              ? null
+              : Border.all(color: Colors.black.withValues(alpha: 0.08)),
+          boxShadow: [
+            BoxShadow(
+              color: primary.withValues(alpha: 0.28),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Material(
+          type: MaterialType.transparency,
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: List.generate(navItems.length, (i) {
               final item = navItems[i];
               final itemIndex = item['index'] as int;
@@ -4347,65 +4377,56 @@ class _EngineerPageState extends State<EngineerPage> {
               final icon = item['icon'] as IconData;
               final label = item['label'] as String;
 
-              return Flexible(
+              return Expanded(
                 child: InkWell(
                   onTap: () {
                     setState(() {
                       _selectedIndex = itemIndex;
                     });
                   },
-                  borderRadius: BorderRadius.circular(30),
+                  borderRadius: BorderRadius.circular(28),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeInOutCubic,
-                    padding: isSelected
-                        ? const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          )
-                        : const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                    decoration: BoxDecoration(
-                      color: isSelected ? primary : Colors.transparent,
-                      borderRadius: BorderRadius.circular(30),
-                      boxShadow: isSelected
-                          ? [
-                              BoxShadow(
-                                color: primary.withValues(alpha: 0.35),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : [],
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 8,
                     ),
-                    child: Row(
+                    decoration: BoxDecoration(
+                      color: isSelected ? activePillColor : Colors.transparent,
+                      borderRadius: BorderRadius.circular(28),
+                    ),
+                    child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
                           icon,
                           size: 20,
                           color: isSelected
-                              ? Colors.white
-                              : const Color(0xFF94A3B8),
+                              ? activeForegroundColor
+                              : inactiveForegroundColor,
                         ),
-                        if (isSelected) ...[
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                                letterSpacing: -0.2,
-                              ),
+                        const SizedBox(height: 3),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.1,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isSelected
+                                  ? activeForegroundColor
+                                  : inactiveForegroundColor,
+                              letterSpacing: -0.1,
                             ),
                           ),
-                        ],
+                        ),
                       ],
                     ),
                   ),
