@@ -1266,6 +1266,7 @@ class _EngineerPageState extends State<EngineerPage> {
   List<AdminDetails> _allBookings = [];
   List<AdminDetails> _filteredBookings = [];
   bool _isOnline = true; // Default to true as they just logged in
+  int _onlineToggleEpoch = 0;
   bool _isLoading = true;
   bool _isCheckedIn = false;
   bool _isCheckingIn = false;
@@ -1299,7 +1300,6 @@ class _EngineerPageState extends State<EngineerPage> {
     _listenToNotifications();
     _setupFCMListeners();
     _fetchInitialOnlineStatus();
-    _requestInitialLocationPermission();
     _checkAttendanceStatus();
     _fetchSubscriptionData();
 
@@ -1608,38 +1608,32 @@ class _EngineerPageState extends State<EngineerPage> {
     }
   }
 
-  Future<void> _requestInitialLocationPermission() async {
-    // Prompt for location permission immediately after login
-    try {
-      final permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        await Geolocator.requestPermission();
-      }
-    } catch (e) {
-      debugPrint('Error requesting initial location permission: $e');
-    }
+  Future<String> _resolveTenantId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final storedTenantId = prefs.getString('tenantId')?.trim() ?? '';
+    if (storedTenantId.isNotEmpty) return storedTenantId;
+    return ThemeService.instance.databaseName.trim();
   }
 
   Future<void> _fetchInitialOnlineStatus() async {
-    final tenantId = await SharedPreferences.getInstance().then(
-      (p) => p.getString('tenantId'),
-    );
-    if (tenantId != null) {
-      final doc = await FirestoreService.instance
-          .collection('EngineerLogin', tenantId: tenantId)
-          .where('Username', isEqualTo: widget.userName)
-          .get();
+    final int initialEpoch = _onlineToggleEpoch;
+    final tenantId = await _resolveTenantId();
+    if (tenantId.isEmpty) return;
 
-      if (doc.docs.isNotEmpty && mounted) {
-        bool online = doc.docs.first.data()['isOnline'] ?? false;
-        setState(() {
-          _isOnline = online;
-        });
+    final doc = await FirestoreService.instance
+        .collection('EngineerLogin', tenantId: tenantId)
+        .where('Username', isEqualTo: widget.userName)
+        .get();
 
-        // If recovered state is online, start tracking automatically
-        if (online) {
-          LocationService.instance.startTracking(widget.userName);
-        }
+    if (doc.docs.isNotEmpty && mounted && _onlineToggleEpoch == initialEpoch) {
+      bool online = doc.docs.first.data()['isOnline'] ?? false;
+      setState(() {
+        _isOnline = online;
+      });
+
+      // Only start tracking (and validate permissions) when recovered state is online
+      if (online) {
+        LocationService.instance.startTracking(widget.userName);
       }
     }
   }
@@ -1657,34 +1651,49 @@ class _EngineerPageState extends State<EngineerPage> {
   }
 
   Future<void> _toggleOnlineStatus(bool value) async {
-    final tenantId = await SharedPreferences.getInstance().then(
-      (p) => p.getString('tenantId'),
-    );
-    if (tenantId != null) {
+    final int requestEpoch = ++_onlineToggleEpoch;
+    if (mounted) {
       setState(() => _isOnline = value);
+    }
 
-      // Start/Stop location tracking based on online status
-      if (value) {
-        bool started = await LocationService.instance.startTracking(
-          widget.userName,
+    if (!value) {
+      // Switching to Offline: stop active tracking and update status without checking permissions
+      await LocationService.instance.stopTracking(widget.userName);
+      final tenantId = await _resolveTenantId();
+      if (tenantId.isNotEmpty && requestEpoch == _onlineToggleEpoch) {
+        await FirestoreService.instance.updateEngineerStatus(
+          tenantId: tenantId,
+          username: widget.userName,
+          isOnline: false,
         );
-        if (!started && mounted) {
-          // If tracking failed to start (likely due to permissions), revert toggle
-          setState(() => _isOnline = false);
-          _showSnackBar(
-            'Could not start location tracking. Please enable location permissions.',
-            ProfessionalTheme.error,
-          );
-          return; // Exit without updating Firestore status
-        }
-      } else {
-        await LocationService.instance.stopTracking(widget.userName);
       }
+      return;
+    }
 
+    // Switching to Online: validate permissions and start location tracking
+    bool started = await LocationService.instance.startTracking(
+      widget.userName,
+    );
+    if (!mounted || requestEpoch != _onlineToggleEpoch) {
+      // A newer toggle (e.g., switching to Offline) superseded this request
+      return;
+    }
+    if (!started) {
+      // If tracking failed to start (likely due to permissions), revert toggle
+      setState(() => _isOnline = false);
+      _showSnackBar(
+        'Could not start location tracking. Please enable location permissions.',
+        ProfessionalTheme.error,
+      );
+      return; // Exit without updating Firestore status
+    }
+
+    final tenantId = await _resolveTenantId();
+    if (tenantId.isNotEmpty && requestEpoch == _onlineToggleEpoch) {
       await FirestoreService.instance.updateEngineerStatus(
         tenantId: tenantId,
         username: widget.userName,
-        isOnline: value,
+        isOnline: true,
       );
     }
   }
