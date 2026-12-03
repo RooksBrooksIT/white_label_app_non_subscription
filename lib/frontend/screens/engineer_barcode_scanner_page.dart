@@ -227,7 +227,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           centerTitle: true,
         ),
         body: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24.0),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -424,17 +424,25 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     ),
                     // Scanning frame
                     Center(
-                      child: Container(
-                        width: 250,
-                        height: 150,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(15),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.8),
-                            width: 2,
-                          ),
-                        ),
-                        child: CustomPaint(painter: ScannerBorderPainter()),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final frameWidth = (constraints.maxWidth * 0.78).clamp(
+                            120.0,
+                            250.0,
+                          );
+                          return Container(
+                            width: frameWidth,
+                            height: 150,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(15),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.8),
+                                width: 2,
+                              ),
+                            ),
+                            child: CustomPaint(painter: ScannerBorderPainter()),
+                          );
+                        },
                       ),
                     ),
                   ],
@@ -500,7 +508,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
 
   Widget _buildEmptyState() {
     return Container(
-      height: 300, // Fixed height for empty state
+      constraints: const BoxConstraints(minHeight: 260),
       margin: const EdgeInsets.all(16),
       child: Center(
         child: Column(
@@ -859,22 +867,26 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           color: Theme.of(context).cardColor,
           border: Border.all(color: Theme.of(context).dividerColor),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
         child: Row(
           children: [
             Icon(
               Icons.calendar_today,
               color: Theme.of(context).textTheme.bodyMedium?.color,
-              size: 20,
+              size: 18,
             ),
-            const SizedBox(width: 12),
-            Text(
-              _formatDate(date),
-              style: TextStyle(
-                color: date == null
-                    ? Theme.of(context).disabledColor
-                    : Theme.of(context).textTheme.bodyMedium?.color,
-                fontSize: 16,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _formatDate(date),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: date == null
+                      ? Theme.of(context).disabledColor
+                      : Theme.of(context).textTheme.bodyMedium?.color,
+                  fontSize: 14,
+                ),
               ),
             ),
           ],
@@ -910,6 +922,8 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         ),
         child: Text(
           text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
       ),

@@ -1,5 +1,6 @@
 const functions = require("firebase-functions/v1");
 const admin = require("firebase-admin");
+const crypto = require("crypto");
 require("dotenv").config();
 
 if (!process.env.GCLOUD_PROJECT && process.env.GCP_PROJECT_ID) {
@@ -326,7 +327,7 @@ async function getAdminTokenDocs(tenantId, appId) {
 async function sendNotification(tenantId, appId, role, userId, payload) {
     if (!userId) {
         console.error(`[ERROR] Skipping notification: Missing userId for role ${role}`);
-        return;
+        return { attempted: 0, sentCount: 0, failedCount: 0, noTokens: true, errors: ["Missing userId"] };
     }
 
     try {
@@ -450,7 +451,7 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
 
         if (tokens.length === 0) {
             console.warn(`[WARN] No FCM tokens found for ${userId} (${role}) in ${tenantId}/${appId}`);
-            return;
+            return { attempted: 0, sentCount: 0, failedCount: 0, noTokens: true, errors: [] };
         }
 
         console.log(`[DEBUG] Found ${tokens.length} token(s) for ${userId} (${role})`);
@@ -486,6 +487,7 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
             ? "subscription_channel"
             : "servnex_channel";
 
+        const errors = [];
         const sendPromises = tokens.map(async (regToken) => {
             const message = {
                 token: regToken,
@@ -520,9 +522,10 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
             try {
                 const response = await admin.messaging().send(message);
                 console.log(`[FCM SUCCESS] Notification sent to ${userId} (${role}). Message ID: ${response}`);
-                return response;
+                return { ok: true, response };
             } catch (fcmError) {
                 console.error(`[FCM ERROR] Failed sending to token ${regToken.substring(0, 10)}... for ${userId}:`, fcmError.message, `(code: ${fcmError.code})`);
+                errors.push(`${fcmError.code || "fcm_error"}: ${fcmError.message}`);
                 if (fcmError.code === "messaging/registration-token-not-registered" ||
                     fcmError.code === "messaging/invalid-registration-token") {
                     console.log(`[FCM CLEANUP] Removing dead/expired token for ${userId}`);
@@ -532,13 +535,29 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
                         }).catch(() => {});
                     }
                 }
-                return null;
+                return { ok: false, error: fcmError.message };
             }
         });
 
-        await Promise.all(sendPromises);
+        const results = await Promise.all(sendPromises);
+        const sentCount = results.filter((r) => r && r.ok).length;
+        const failedCount = results.length - sentCount;
+        return {
+            attempted: tokens.length,
+            sentCount,
+            failedCount,
+            noTokens: false,
+            errors,
+        };
     } catch (error) {
         console.error(`[SYSTEM ERROR] sendNotification failed for ${userId}:`, error);
+        return {
+            attempted: 0,
+            sentCount: 0,
+            failedCount: 1,
+            noTokens: false,
+            errors: [error.message || String(error)],
+        };
     }
 }
 
@@ -547,7 +566,7 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
  **/
 async function createPersistentNotification(tenantId, appId, payload) {
     try {
-        await admin.firestore()
+        const docRef = await admin.firestore()
             .collection(tenantId)
             .doc(appId)
             .collection("notifications")
@@ -556,9 +575,11 @@ async function createPersistentNotification(tenantId, appId, payload) {
                 timestamp: admin.firestore.FieldValue.serverTimestamp(),
                 seen: false
             });
-        console.log(`[SUCCESS] Persistent notification created for ${payload.audience || "unknown audience"}`);
+        console.log(`[SUCCESS] Persistent notification created (${docRef.id}) for ${payload.audience || "unknown audience"}`);
+        return docRef.id;
     } catch (error) {
         console.error(`[SYSTEM ERROR] createPersistentNotification failed:`, error);
+        return null;
     }
 }
 
@@ -617,6 +638,269 @@ const handleTicketCreation = functions
     }
 });
 
+function normalizeTicketFieldValue(val) {
+    return val === undefined || val === null ? "" : String(val).trim();
+}
+
+function extractAssignedHelpers(data) {
+    const result = [];
+    const seen = new Set();
+    const addHelper = (raw) => {
+        const cleaned = normalizeTicketFieldValue(raw);
+        const lower = cleaned.toLowerCase();
+        if (!cleaned || lower === "not assigned" || lower === "null" || lower === "n/a") {
+            return;
+        }
+        if (!seen.has(lower)) {
+            seen.add(lower);
+            result.push(cleaned);
+        }
+    };
+    if (Array.isArray(data?.helpers)) {
+        for (const item of data.helpers) addHelper(item);
+    }
+    for (const key of ["Helper1", "helperName", "helper", "helperEngineer"]) {
+        addHelper(data?.[key]);
+    }
+    result.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    return result;
+}
+
+/**
+ * Notifies assigned engineer(s) whenever relevant ticket details or values
+ * are updated via Admin or other authorized workflows, deduplicating across
+ * synchronized collections (Admin_ticket_entry, Raised_tickets, Admin_details).
+ */
+async function notifyAssignedEngineersOfTicketUpdate(tenantId, appId, bookingId, newData, oldData, flags = {}) {
+    try {
+        if (!newData || !oldData) return;
+        if (flags.isNewAssignment || (flags.isCancelledNow && !flags.wasCancelledBefore)) {
+            return;
+        }
+
+        // Skip explicit assignment/reschedule writes where Admin already dispatched engineer notifications
+        const oldAssignAt = oldData.assignmentNotificationStatus?.lastNotifiedAt?.toMillis?.() || 0;
+        const newAssignAt = newData.assignmentNotificationStatus?.lastNotifiedAt?.toMillis?.() || 0;
+        if (newAssignAt > 0 && newAssignAt !== oldAssignAt) {
+            return;
+        }
+
+        // Skip engineer self-updates triggered via TicketDetailScreen._performUpdate
+        const oldHistStr = JSON.stringify(oldData.statusHistory || null);
+        const newHistStr = JSON.stringify(newData.statusHistory || null);
+        if (oldHistStr !== newHistStr && normalizeTicketFieldValue(newData.lastUpdatedBy)) {
+            return;
+        }
+
+        const primaryEngineer = normalizeTicketFieldValue(newData.assignedEmployee || newData.assignedEngineer);
+        const primaryLower = primaryEngineer.toLowerCase();
+        const isValidEng = (name) => {
+            const l = name.toLowerCase();
+            return Boolean(l) && l !== "not assigned" && l !== "null" && l !== "n/a";
+        };
+
+        const targetEngineers = [];
+        const seenTargetLower = new Set();
+        if (isValidEng(primaryEngineer)) {
+            targetEngineers.push(primaryEngineer);
+            seenTargetLower.add(primaryLower);
+        }
+        for (const h of extractAssignedHelpers(newData)) {
+            const hLower = h.toLowerCase();
+            if (isValidEng(h) && !seenTargetLower.has(hLower)) {
+                targetEngineers.push(h);
+                seenTargetLower.add(hLower);
+            }
+        }
+        if (targetEngineers.length === 0) return;
+
+        // Compare relevant ticket detail fields
+        const changeDescriptions = [];
+        const diffSignature = {};
+
+        const oldEngSt = normalizeTicketFieldValue(oldData.engineerStatus || oldData.adminStatus || oldData.status);
+        const newEngSt = normalizeTicketFieldValue(newData.engineerStatus || newData.adminStatus || newData.status);
+        const oldAdmSt = normalizeTicketFieldValue(oldData.adminStatus);
+        const newAdmSt = normalizeTicketFieldValue(newData.adminStatus);
+        if (oldEngSt.toLowerCase() !== newEngSt.toLowerCase() || oldAdmSt.toLowerCase() !== newAdmSt.toLowerCase()) {
+            const displayStatus = newEngSt || newAdmSt;
+            if (displayStatus) {
+                changeDescriptions.push(`Status changed to ${displayStatus}`);
+                diffSignature.status = `${oldEngSt}|${oldAdmSt}->${newEngSt}|${newAdmSt}`;
+            }
+        }
+
+        const oldDate = normalizeTicketFieldValue(oldData.expectedVisitDate);
+        const newDate = normalizeTicketFieldValue(newData.expectedVisitDate);
+        const oldTime = normalizeTicketFieldValue(oldData.expectedVisitTime);
+        const newTime = normalizeTicketFieldValue(newData.expectedVisitTime);
+        if (oldDate !== newDate || oldTime !== newTime) {
+            const sched = [newDate, newTime].filter(Boolean).join(" at ");
+            changeDescriptions.push(sched ? `Visit schedule updated to ${sched}` : "Visit schedule updated");
+            diffSignature.schedule = `${oldDate}|${oldTime}->${newDate}|${newTime}`;
+        }
+
+        const oldVisitNotes = normalizeTicketFieldValue(oldData.visitNotes);
+        const newVisitNotes = normalizeTicketFieldValue(newData.visitNotes);
+        if (oldVisitNotes !== newVisitNotes) {
+            changeDescriptions.push("Visit notes updated");
+            diffSignature.visitNotes = `${oldVisitNotes}->${newVisitNotes}`;
+        }
+
+        const oldHelpers = extractAssignedHelpers(oldData);
+        const newHelpers = extractAssignedHelpers(newData);
+        if (oldHelpers.join("|").toLowerCase() !== newHelpers.join("|").toLowerCase()) {
+            changeDescriptions.push(newHelpers.length > 0 ? `Helpers updated (${newHelpers.join(", ")})` : "Assigned helpers updated");
+            diffSignature.helpers = `${oldHelpers.join(",")}->${newHelpers.join(",")}`;
+        }
+
+        const oldCustName = normalizeTicketFieldValue(oldData.customerName);
+        const newCustName = normalizeTicketFieldValue(newData.customerName);
+        const oldPhone = normalizeTicketFieldValue(oldData.mobileNumber);
+        const newPhone = normalizeTicketFieldValue(newData.mobileNumber);
+        const oldAddress = normalizeTicketFieldValue(oldData.address);
+        const newAddress = normalizeTicketFieldValue(newData.address);
+        if (oldCustName !== newCustName) {
+            changeDescriptions.push("Customer name updated");
+            diffSignature.customerName = `${oldCustName}->${newCustName}`;
+        }
+        if (oldPhone !== newPhone) {
+            changeDescriptions.push("Customer mobile number updated");
+            diffSignature.mobileNumber = `${oldPhone}->${newPhone}`;
+        }
+        if (oldAddress !== newAddress) {
+            changeDescriptions.push("Service address updated");
+            diffSignature.address = `${oldAddress}->${newAddress}`;
+        }
+
+        const oldDevice = [oldData.deviceBrand, oldData.deviceType, oldData.deviceCondition].map(normalizeTicketFieldValue).join("|");
+        const newDevice = [newData.deviceBrand, newData.deviceType, newData.deviceCondition].map(normalizeTicketFieldValue).join("|");
+        if (oldDevice !== newDevice) {
+            changeDescriptions.push("Device details updated");
+            diffSignature.device = `${oldDevice}->${newDevice}`;
+        }
+
+        const oldDesc = [oldData.statusDescription, oldData.description, oldData.message].map(normalizeTicketFieldValue).join("|");
+        const newDesc = [newData.statusDescription, newData.description, newData.message].map(normalizeTicketFieldValue).join("|");
+        if (oldDesc !== newDesc) {
+            changeDescriptions.push("Ticket description/notes updated");
+            diffSignature.description = `${oldDesc}->${newDesc}`;
+        }
+
+        const oldPay = [oldData.amount, oldData.PaymentType, oldData.paymentDetails].map(normalizeTicketFieldValue).join("|");
+        const newPay = [newData.amount, newData.PaymentType, newData.paymentDetails].map(normalizeTicketFieldValue).join("|");
+        if (oldPay !== newPay) {
+            changeDescriptions.push("Payment/amount details updated");
+            diffSignature.payment = `${oldPay}->${newPay}`;
+        }
+
+        if (oldData.orderDelivered !== newData.orderDelivered || oldData.isDelivered !== newData.isDelivered) {
+            if (newData.orderDelivered === true || newData.isDelivered === true) {
+                changeDescriptions.push("Marked as Delivered");
+                diffSignature.delivered = "true";
+            }
+        }
+
+        if (changeDescriptions.length === 0) return;
+
+        const ticketDisplayId = normalizeTicketFieldValue(newData.bookingId || newData.ticketId || bookingId);
+        const customerName = newCustName || "Customer";
+        const isScheduleOnly = Object.keys(diffSignature).length === 1 && Boolean(diffSignature.schedule);
+        const notifType = isScheduleOnly ? "visit_rescheduled" : "ticket_updated";
+        const title = isScheduleOnly
+            ? `Visit Schedule Updated – #${ticketDisplayId}`
+            : `Ticket #${ticketDisplayId} Updated`;
+        const summary = changeDescriptions.slice(0, 3).join("; ") +
+            (changeDescriptions.length > 3 ? ` (+${changeDescriptions.length - 3} more)` : "");
+        const body = `Ticket #${ticketDisplayId} (${customerName}): ${summary}.`;
+
+        const diffHash = crypto
+            .createHash("sha1")
+            .update(JSON.stringify({ bookingId: ticketDisplayId, diffSignature }))
+            .digest("hex")
+            .slice(0, 16);
+
+        const notificationsCol = admin.firestore()
+            .collection(tenantId)
+            .doc(appId)
+            .collection("notifications");
+
+        for (const targetEng of targetEngineers) {
+            const engKey = targetEng.toLowerCase().replace(/[^a-z0-9]/g, "_");
+            const lockRef = notificationsCol.doc(`eng_upd_lock_${ticketDisplayId}_${engKey}`);
+            const nowMs = Date.now();
+            let eventDocId = "";
+
+            const shouldDispatch = await admin.firestore().runTransaction(async (tx) => {
+                const lockSnap = await tx.get(lockRef);
+                const lockData = lockSnap.exists ? lockSnap.data() : null;
+                if (lockData && lockData.lastDiffHash === diffHash && (nowMs - (lockData.lastSentMs || 0)) < 30000) {
+                    return false;
+                }
+                const notifRef = notificationsCol.doc();
+                eventDocId = notifRef.id;
+                tx.set(lockRef, {
+                    audience: "system_lock",
+                    lastDiffHash: diffHash,
+                    lastSentMs: nowMs,
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                }, { merge: true });
+                tx.set(notifRef, {
+                    audience: "engineer",
+                    engineerName: targetEng,
+                    bookingId: ticketDisplayId,
+                    ticketId: ticketDisplayId,
+                    customerId: normalizeTicketFieldValue(newData.customerId || newData.id),
+                    customerName: customerName,
+                    title: title,
+                    body: body,
+                    type: notifType,
+                    notificationType: notifType,
+                    updatedFields: changeDescriptions,
+                    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+                    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                    seen: false,
+                    processed: false,
+                    fcmProcessed: true,
+                    fcmProcessedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    eventId: eventDocId,
+                    role: "engineer",
+                    screen: "ticket_detail",
+                });
+                return true;
+            });
+
+            if (!shouldDispatch) {
+                console.log(`[IDEMPOTENT] Skipped duplicate engineer update notification for #${ticketDisplayId} -> ${targetEng}`);
+                continue;
+            }
+
+            await sendNotification(tenantId, appId, "engineer", targetEng, {
+                notification: { title, body },
+                data: {
+                    type: notifType,
+                    notificationType: notifType,
+                    bookingId: String(ticketDisplayId),
+                    ticketId: String(ticketDisplayId),
+                    tenantId: String(tenantId),
+                    engineerName: String(targetEng),
+                    customerName: String(customerName),
+                    eventId: String(eventDocId),
+                    notificationId: String(eventDocId),
+                    expectedVisitDate: String(newDate),
+                    expectedVisitTime: String(newTime),
+                    visitNotes: String(newVisitNotes),
+                    role: "engineer",
+                    screen: "ticket_detail",
+                },
+            });
+            console.log(`[ENGINEER NOTIF] Dispatched update notification (${eventDocId}) for #${ticketDisplayId} to ${targetEng}: ${summary}`);
+        }
+    } catch (e) {
+        console.error("[SYSTEM ERROR] notifyAssignedEngineersOfTicketUpdate failed:", e);
+    }
+}
+
 // 4. Unified Processor for Ticket Status Changes and Assignments
 async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, oldData, change) {
     if (!newData || !oldData) return;
@@ -654,8 +938,10 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
                     bookingId: String(bookingId),
                     ticketId: String(bookingId),
                     tenantId: String(tenantId),
+                    engineerName: String(newEng),
+                    eventId: assignEventId,
                     role: "engineer",
-                    screen: "engineer_dashboard"
+                    screen: "ticket_detail"
                 },
             };
             await sendNotification(tenantId, appId, "engineer", newEng, engineerPayload);
@@ -674,8 +960,10 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
                         bookingId: String(bookingId),
                         ticketId: String(bookingId),
                         tenantId: String(tenantId),
+                        engineerName: String(helperEng),
+                        eventId: `${assignEventId}_helper`,
                         role: "engineer",
-                        screen: "engineer_dashboard",
+                        screen: "ticket_detail",
                         isHelper: "true"
                     },
                 };
@@ -726,15 +1014,24 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
         }
     }
 
-    // ── 2. Genuine Status Change Check ──────────────────────────────────
+    // ── 2. Ticket Update Notification to Assigned Engineer(s) ──────────────
+    const isCancelledNow = newStatus === "cancelled" || newStatus === "canceled";
+    const wasCancelledBefore = oldStatus === "cancelled" || oldStatus === "canceled";
+    await notifyAssignedEngineersOfTicketUpdate(tenantId, appId, bookingId, newData, oldData, {
+        isNewAssignment,
+        isCancelledNow,
+        wasCancelledBefore,
+    });
+
+    // ── 3. Genuine Status Change Check ──────────────────────────────────
     if (!newStatus || oldStatus === newStatus) {
         // Status did not change (e.g. notes only, amount only, photo uploads, unchanged status saves)
         return;
     }
 
     // Cancellation handling
-    const isCancelled = newStatus === "cancelled" || newStatus === "canceled";
-    const wasCancelled = oldStatus === "cancelled" || oldStatus === "canceled";
+    const isCancelled = isCancelledNow;
+    const wasCancelled = wasCancelledBefore;
     if (isCancelled && !wasCancelled) {
         console.log(`[DEBUG] Cancellation detected for ${bookingId}`);
         await processTicketCancellation(tenantId, appId, bookingId, newData, change);
@@ -909,29 +1206,34 @@ const handleNotificationDocument = functions
         const payload = {
             notification: { title, body },
             data: {
+                notificationId: String(notificationId),
+                eventId: String(data.eventId || notificationId),
                 ticketId: String(bookingId),
                 bookingId: String(bookingId),
                 tenantId: String(tenantId),
+                engineerName: String(data.engineerName || data.assignedEmployee || ""),
+                engineerId: String(data.engineerId || ""),
+                customerName: String(data.customerName || ""),
                 notificationType: String(type),
                 type: String(type),
                 role: String(audience),
-                screen: String(data.screen || (audience === "engineer" ? "engineer_dashboard" : audience === "customer" ? "amc_main" : "admin_tickets")),
+                screen: String(data.screen || (audience === "engineer" ? "ticket_detail" : audience === "customer" ? "amc_main" : "admin_tickets")),
                 ...(data.additionalData || {})
             }
         };
 
         try {
             if (audience === "engineer") {
-                // Primary engineer
-                const primaryName = (data.engineerName || data.assignedEmployee || data.userId || "").trim();
+                // Primary target engineer
+                const primaryName = (data.engineerName || data.assignedEmployee || data.engineerId || data.userId || "").trim();
                 if (primaryName) {
                     console.log(`[NOTIF TRIGGER] Sending FCM push to primary engineer: ${primaryName}`);
                     await sendNotification(tenantId, appId, "engineer", primaryName, payload);
                 }
 
-                // Helper engineer if assigned
+                // Helper engineer if specified on the same document
                 const helperName = (data.additionalData?.helperEngineer || data.helperName || data.Helper1 || "").trim();
-                if (helperName && helperName !== primaryName) {
+                if (helperName && helperName.toLowerCase() !== primaryName.toLowerCase()) {
                     console.log(`[NOTIF TRIGGER] Sending FCM push to helper engineer: ${helperName}`);
                     await sendNotification(tenantId, appId, "engineer", helperName, payload);
                 }
@@ -1083,8 +1385,13 @@ async function processTicketCancellation(tenantId, appId, bookingId, newData, ch
             },
             data: {
                 type: "ticket_cancelled",
+                notificationType: "ticket_cancelled",
                 bookingId: String(bookingId),
                 ticketId: String(bookingId),
+                tenantId: String(tenantId),
+                engineerName: String(primaryEngineer),
+                eventId: `cancel_${bookingId}_${primaryEngineer.toLowerCase().replace(/[^a-z0-9]/g, "_")}`,
+                screen: "ticket_detail",
                 role: "engineer",
                 cancellationReason: String(reason),
                 cancelledByRole: String(newData.cancelledByRole || (isCustomerCancellation ? "customer" : "admin"))
@@ -1106,8 +1413,13 @@ async function processTicketCancellation(tenantId, appId, bookingId, newData, ch
             },
             data: {
                 type: "ticket_cancelled",
+                notificationType: "ticket_cancelled",
                 bookingId: String(bookingId),
                 ticketId: String(bookingId),
+                tenantId: String(tenantId),
+                engineerName: String(helperEngineer),
+                eventId: `cancel_${bookingId}_${helperEngineer.toLowerCase().replace(/[^a-z0-9]/g, "_")}`,
+                screen: "ticket_detail",
                 role: "engineer",
                 cancellationReason: String(reason),
                 cancelledByRole: String(newData.cancelledByRole || (isCustomerCancellation ? "customer" : "admin"))
@@ -1208,6 +1520,19 @@ const handleRaisedTicketUpdate = functions
         await processTicketStatusUpdate(tenantId, appId, bookingId, newData, oldData, change);
     });
 
+function createSmtpTransporter() {
+    const nodemailer = require("nodemailer");
+    return nodemailer.createTransport({
+        host: process.env.SMTP_HOST || "smtp.hostinger.com",
+        port: parseInt(process.env.SMTP_PORT || "465"),
+        secure: true,
+        auth: {
+            user: process.env.SMTP_USER || "support@rookstechnologies.com",
+            pass: process.env.SMTP_PASS || "Rooks!123",
+        },
+    });
+}
+
 // 4. Send Email via Nodemailer when a document is created or updated in the "mail" collection
 const processMailDocument = functions
     .region("us-central1")
@@ -1223,16 +1548,7 @@ const processMailDocument = functions
         const status = data.status || { state: "PENDING" };
         if (status.state !== "PENDING") return null;
 
-        const nodemailer = require("nodemailer");
-        const transporter = nodemailer.createTransport({
-            host: process.env.SMTP_HOST || "smtp.hostinger.com",
-            port: parseInt(process.env.SMTP_PORT || "465"),
-            secure: true,
-            auth: {
-                user: process.env.SMTP_USER || "support@rookstechnologies.com",
-                pass: process.env.SMTP_PASS || "Rooks!123",
-            },
-        });
+        const transporter = createSmtpTransporter();
 
         const fromAppName = data.appName || data.fromName || process.env.COMPANY_NAME || "ServNex";
         const mailOptions = {
@@ -2390,6 +2706,16 @@ const iciciFunctions = require("./src/iciciPaymentFunctions");
 // Primary payment initiation endpoint — handles CARD, NETBANKING, UPI
 const { createPaymentSession } = require("./src/createPaymentSession");
 
+// ===== REMINDERS MODULE FUNCTIONS =====
+const remindersFunctions = require("./src/remindersFunctions")({
+    getTenantBranding,
+    buildBrandedEmailHtml,
+    createPersistentNotification,
+    getAdminTokenDocs,
+    sendNotification,
+    createSmtpTransporter,
+});
+
 // ===== EXPORTS (ALL PRODUCTION FUNCTIONS) =====
 
 // Firestore Triggers
@@ -2408,6 +2734,12 @@ exports.scheduledEmailRetry = scheduledEmailRetry;
 exports.scheduledSubscriptionReminders = scheduledSubscriptionReminders;
 exports.checkSubscriptionExpiryReminders = checkSubscriptionExpiryReminders;
 exports.reconcileStuckPayments = reconcileStuckPayments;
+exports.processScheduledReminders = remindersFunctions.processScheduledReminders;
+
+// Reminders Callables
+exports.checkRemindersAccess = remindersFunctions.checkRemindersAccess;
+exports.saveReminder = remindersFunctions.saveReminder;
+exports.transitionReminderStatus = remindersFunctions.transitionReminderStatus;
 
 // OTP & Account
 exports.sendOTP = sendOTP;

@@ -9,6 +9,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_assigndelivery_pag
 import 'package:subscription_rooks_app/frontend/screens/admin_geo_location_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_var_data_screen.dart'
     as customer_var;
+import 'package:subscription_rooks_app/frontend/screens/reminders/ticket_reminders_section.dart';
 
 class AdminDeliveryTickets extends StatefulWidget {
   final customer_var.Customer? newCustomer;
@@ -1062,6 +1063,14 @@ class _AdminDeliveryTicketsState extends State<AdminDeliveryTickets> {
                           const Divider(color: Color(0xFFF1F5F9), height: 16),
                           _buildDetailGridRow('Ticket Created', '$dateString at $timeString'),
                         ],
+                      ),
+
+                      const SizedBox(height: 20),
+
+                      TicketRemindersSection.forCustomer(
+                        customer: customer,
+                        primaryColor: primaryColor,
+                        assignedEmployee: assignedEmployee,
                       ),
 
                       const SizedBox(height: 20),

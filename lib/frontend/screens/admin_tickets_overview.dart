@@ -13,15 +13,220 @@ import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_var_data_screen.dart'
     as customer_var;
+import 'package:subscription_rooks_app/frontend/screens/reminders/ticket_reminders_section.dart';
+
+class TicketPaginationSlice {
+  final int currentPage;
+  final int totalPages;
+  final int startIndex;
+  final int endIndex;
+
+  const TicketPaginationSlice({
+    required this.currentPage,
+    required this.totalPages,
+    required this.startIndex,
+    required this.endIndex,
+  });
+}
+
+TicketPaginationSlice computeTicketPagination({
+  required int totalCount,
+  required int requestedPage,
+  int pageSize = 10,
+}) {
+  final safePageSize = pageSize < 1 ? 10 : pageSize;
+  if (totalCount <= 0) {
+    return const TicketPaginationSlice(
+      currentPage: 1,
+      totalPages: 1,
+      startIndex: 0,
+      endIndex: 0,
+    );
+  }
+  final totalPages = (totalCount / safePageSize).ceil();
+  final safePage = requestedPage.clamp(1, totalPages);
+  final startIndex = (safePage - 1) * safePageSize;
+  final rawEnd = startIndex + safePageSize;
+  final endIndex = rawEnd > totalCount ? totalCount : rawEnd;
+  return TicketPaginationSlice(
+    currentPage: safePage,
+    totalPages: totalPages,
+    startIndex: startIndex,
+    endIndex: endIndex,
+  );
+}
+
+/// Checks whether a ticket document matches a target ticket/booking ID across
+/// standard identifier fields (`bookingId`, `ticketId`, `ticketNumber`, etc.,
+/// or `docId`).
+bool ticketMatchesIdentifier(
+  Map<String, dynamic> data,
+  String docId,
+  String targetId,
+) {
+  final needle = targetId.trim().toLowerCase();
+  if (needle.isEmpty) return false;
+  final candidates = [
+    data['bookingId'],
+    data['ticketId'],
+    data['ticketNumber'],
+    data['ticket_id'],
+    data['ticketNo'],
+    docId,
+  ];
+  for (final c in candidates) {
+    final s = (c ?? '').toString().trim().toLowerCase();
+    if (s.isNotEmpty && s != 'n/a' && s != 'null' && s == needle) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Evaluates whether a ticket belongs to the selected category filter
+/// (`'All'`, `'Service'`, or `'Product'`).
+bool matchesTicketCategoryFilter(
+  Map<String, dynamic> data,
+  String docId,
+  String categoryFilter,
+) {
+  if (categoryFilter == 'All' || categoryFilter.trim().isEmpty) {
+    return true;
+  }
+  final bookingIdRaw =
+      (data['bookingId'] ?? data['ticketId'] ?? docId).toString().trim();
+  final jobTypeRaw =
+      (data['jobType'] ?? data['JobType'] ?? '').toString().toLowerCase().trim();
+
+  final bool isProductTicket =
+      jobTypeRaw == 'product' ||
+      jobTypeRaw == 'delivery' ||
+      bookingIdRaw.toUpperCase().startsWith('P') ||
+      bookingIdRaw.toUpperCase().startsWith('D');
+  final bool isServiceTicket =
+      jobTypeRaw == 'service' ||
+      bookingIdRaw.toUpperCase().startsWith('S') ||
+      (!isProductTicket && jobTypeRaw != 'product' && jobTypeRaw != 'delivery');
+
+  if (categoryFilter == 'Service') return isServiceTicket;
+  if (categoryFilter == 'Product') return isProductTicket;
+  return true;
+}
+
+/// Evaluates whether a ticket matches the selected status filter chip.
+bool matchesTicketStatusFilter(
+  Map<String, dynamic> data,
+  String statusFilter,
+) {
+  final normFilter = statusFilter.toLowerCase().trim();
+  if (normFilter.isEmpty || normFilter == 'all') {
+    return true;
+  }
+
+  String readStr(List<String> keys) {
+    for (final k in keys) {
+      final v = (data[k] ?? '').toString().trim();
+      if (v.isNotEmpty && v.toLowerCase() != 'n/a') {
+        return v.toLowerCase();
+      }
+    }
+    return '';
+  }
+
+  final engineerStatusRaw = readStr(['engineerStatus', 'statusDescription']);
+  final adminStatusRaw = readStr(['adminStatus']);
+  final statusRaw = readStr(['status']);
+  final customerStatusRaw = (data['customerStatus'] ?? '')
+      .toString()
+      .toLowerCase()
+      .trim();
+  final customerDecisionRaw = (data['Customer_decision'] ?? '')
+      .toString()
+      .toLowerCase()
+      .trim();
+  final reasonCancelRaw = (data['Reason_cancel'] ?? '')
+      .toString()
+      .toLowerCase()
+      .trim();
+  final cancellationReasonRaw = (data['cancellationReason'] ?? '')
+      .toString()
+      .toLowerCase()
+      .trim();
+
+  final isCanceled =
+      adminStatusRaw == 'canceled' ||
+      adminStatusRaw == 'cancelled' ||
+      adminStatusRaw.contains('cancel') ||
+      statusRaw == 'canceled' ||
+      statusRaw == 'cancelled' ||
+      statusRaw.contains('cancel') ||
+      engineerStatusRaw == 'canceled' ||
+      engineerStatusRaw == 'cancelled' ||
+      engineerStatusRaw.contains('cancel') ||
+      customerStatusRaw == 'canceled' ||
+      customerStatusRaw == 'cancelled' ||
+      customerStatusRaw.contains('cancel') ||
+      customerDecisionRaw.contains('cancel') ||
+      reasonCancelRaw.isNotEmpty ||
+      cancellationReasonRaw.isNotEmpty ||
+      data['cancelledAt'] != null ||
+      data['isCancelled'] == true ||
+      data['isCanceled'] == true;
+
+  final isAppointment = adminStatusRaw == 'appointment' && !isCanceled;
+  final isCompleted =
+      (engineerStatusRaw.contains('complete') ||
+          data['completedAt'] != null ||
+          data['orderDelivered'] == true ||
+          adminStatusRaw == 'delivered') &&
+      !isCanceled;
+  final isNotAssigned =
+      (adminStatusRaw == 'not assigned' ||
+          adminStatusRaw == 'unassigned' ||
+          engineerStatusRaw == 'not assigned' ||
+          engineerStatusRaw == 'unassigned' ||
+          (adminStatusRaw.isEmpty && engineerStatusRaw.isEmpty)) &&
+      !isCanceled &&
+      !isCompleted;
+  final isAssigned =
+      (engineerStatusRaw == 'assigned' ||
+          (adminStatusRaw == 'assigned' && engineerStatusRaw.isEmpty)) &&
+      !isCanceled &&
+      !isCompleted;
+  final isOthers =
+      (engineerStatusRaw == 'pending for approval' ||
+          engineerStatusRaw == 'pending for spares' ||
+          engineerStatusRaw == 'under observation' ||
+          isAppointment) &&
+      !isCanceled &&
+      !isCompleted;
+
+  if (normFilter == 'canceled' || normFilter == 'cancelled') {
+    return isCanceled;
+  }
+  if (normFilter == 'assigned') return isAssigned;
+  if (normFilter == 'completed') return isCompleted;
+  if (normFilter == 'not assigned' || normFilter == 'not assinged') {
+    return isNotAssigned;
+  }
+  if (normFilter == 'open') {
+    return engineerStatusRaw == 'open' && !isCanceled;
+  }
+  if (normFilter == 'appointment') return isAppointment;
+  if (normFilter == 'others') return isOthers;
+  return true;
+}
 
 class AdminPage_CusDetails extends StatefulWidget {
   final customer_var.Customer? newCustomer;
   final String? searchQuery;
+  final String? initialTicketId;
   const AdminPage_CusDetails({
     super.key,
     this.newCustomer,
     required String statusFilter,
     this.searchQuery,
+    this.initialTicketId,
   });
 
   @override
@@ -29,18 +234,39 @@ class AdminPage_CusDetails extends StatefulWidget {
 }
 
 class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
+  static const int _pageSize = 10;
+
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _listScrollController = ScrollController();
+  late final Stream<List<DocumentSnapshot>> _ticketsStream;
+
   String searchQuery = "";
   String selectedFilter = 'All';
-  String ticketTypeFilter = 'All'; // 'All', 'Service', 'Delivery'
+  String ticketTypeFilter = 'All'; // 'All', 'Service', 'Product'
+  int _currentPage = 1;
   bool _hasAutoOpenedNotificationTicket = false;
 
   @override
   void initState() {
     super.initState();
+    _ticketsStream = FirestoreService.instance.getAllTicketsCombinedStream();
     if (widget.searchQuery != null) {
       searchQuery = widget.searchQuery!;
       _searchController.text = widget.searchQuery!;
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _listScrollController.dispose();
+    super.dispose();
+  }
+
+  void _goToPage(int page) {
+    setState(() => _currentPage = page);
+    if (_listScrollController.hasClients) {
+      _listScrollController.jumpTo(0);
     }
   }
 
@@ -262,13 +488,13 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           child: Column(
             children: [
               _buildTopDomainBanner(),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               _buildSearchBar(screenWidth, getProportionalSize),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               _buildTicketTypeSegmentedControl(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               _buildQuickFilterChips(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 6),
               Expanded(
                 child: _buildCustomerStreamBuilder(
                   screenWidth,
@@ -287,47 +513,47 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     final primaryColor = Theme.of(context).primaryColor;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           color: primaryColor.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: primaryColor.withValues(alpha: 0.18),
-            width: 1.5,
+            width: 1.2,
           ),
           boxShadow: [
             BoxShadow(
               color: primaryColor.withValues(alpha: 0.04),
-              blurRadius: 16,
-              offset: const Offset(0, 4),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
             ),
           ],
         ),
         child: Row(
           children: [
             Container(
-              width: 48,
-              height: 48,
+              width: 38,
+              height: 38,
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(12),
                 boxShadow: [
                   BoxShadow(
                     color: primaryColor.withValues(alpha: 0.12),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
                   ),
                 ],
               ),
               child: Icon(
                 Icons.assignment_rounded,
                 color: primaryColor,
-                size: 26,
+                size: 20,
               ),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -335,17 +561,17 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                   const Text(
                     'Ticket Workspace',
                     style: TextStyle(
-                      fontSize: 17,
+                      fontSize: 15,
                       fontWeight: FontWeight.w800,
                       color: Color(0xFF0F172A),
-                      letterSpacing: -0.4,
+                      letterSpacing: -0.3,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 1),
                   Text(
                     'Track, assign, and manage all customer tickets',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w500,
                       color: primaryColor.withValues(alpha: 0.85),
                     ),
@@ -391,7 +617,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                 onTap: () {
                   setState(() {
                     ticketTypeFilter = val;
+                    _currentPage = 1;
                   });
+                  if (_listScrollController.hasClients) {
+                    _listScrollController.jumpTo(0);
+                  }
                 },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 200),
@@ -477,7 +707,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
             onTap: () {
               setState(() {
                 selectedFilter = option;
+                _currentPage = 1;
               });
+              if (_listScrollController.hasClients) {
+                _listScrollController.jumpTo(0);
+              }
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
@@ -545,7 +779,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           onChanged: (value) {
             setState(() {
               searchQuery = value.trim();
+              _currentPage = 1;
             });
+            if (_listScrollController.hasClients) {
+              _listScrollController.jumpTo(0);
+            }
           },
           style: const TextStyle(
             fontSize: 14,
@@ -569,7 +807,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       _searchController.clear();
                       setState(() {
                         searchQuery = '';
+                        _currentPage = 1;
                       });
+                      if (_listScrollController.hasClients) {
+                        _listScrollController.jumpTo(0);
+                      }
                     },
                   )
                 : null,
@@ -767,7 +1009,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           });
                           setState(() {
                             selectedFilter = opt;
+                            _currentPage = 1;
                           });
+                          if (_listScrollController.hasClients) {
+                            _listScrollController.jumpTo(0);
+                          }
                         },
                       );
                     }).toList(),
@@ -809,9 +1055,10 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     double Function(double) getProportionalSize,
   ) {
     return StreamBuilder<List<DocumentSnapshot>>(
-      stream: FirestoreService.instance.getAllTicketsCombinedStream(),
+      stream: _ticketsStream,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return Center(
             child: CircularProgressIndicator(
               color: Theme.of(context).primaryColor,
@@ -828,59 +1075,18 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           final data = doc.data() as Map<String, dynamic>?;
           if (data == null) return false;
 
+          if (!matchesTicketCategoryFilter(data, doc.id, ticketTypeFilter)) {
+            return false;
+          }
+
           final bookingIdRaw = getField(data, [
             'bookingId',
             'ticketId',
           ], doc.id);
-          final jobTypeRaw = getField(data, [
-            'jobType',
-            'JobType',
-          ], '').toLowerCase().trim();
-
-          final bool isProductTicket =
-              jobTypeRaw == 'product' ||
-              jobTypeRaw == 'delivery' ||
-              bookingIdRaw.toUpperCase().startsWith('P') ||
-              bookingIdRaw.toUpperCase().startsWith('D');
-          final bool isServiceTicket =
-              jobTypeRaw == 'service' ||
-              bookingIdRaw.toUpperCase().startsWith('S') ||
-              (!isProductTicket &&
-                  jobTypeRaw != 'product' &&
-                  jobTypeRaw != 'delivery');
-
-          // Ticket Type Segment Filter
-          if (ticketTypeFilter == 'Service' && !isServiceTicket) {
-            return false;
-          }
-          if (ticketTypeFilter == 'Product' && !isProductTicket) {
-            return false;
-          }
-
-          final engineerStatusRaw = getField(data, [
-            'engineerStatus',
-            'statusDescription',
-          ], '').toLowerCase().trim();
-          final adminStatusRaw = getField(data, [
-            'adminStatus',
-          ], '').toLowerCase().trim();
-          final statusRaw = getField(data, ['status'], '').toLowerCase().trim();
-          final customerStatusRaw = (data['customerStatus'] ?? '')
-              .toString()
-              .toLowerCase()
-              .trim();
-          final customerDecisionRaw = (data['Customer_decision'] ?? '')
-              .toString()
-              .toLowerCase()
-              .trim();
-          final reasonCancelRaw = (data['Reason_cancel'] ?? '')
-              .toString()
-              .toLowerCase()
-              .trim();
-          final cancellationReasonRaw = (data['cancellationReason'] ?? '')
-              .toString()
-              .toLowerCase()
-              .trim();
+          final ticketNumberRaw = getField(data, [
+            'ticketNumber',
+            'ticket_id',
+          ], '');
           final bookingId = bookingIdRaw.toLowerCase().trim();
           final customerName = getField(data, [
             'customerName',
@@ -896,6 +1102,8 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
             final matchesSearch =
                 bookingId.contains(query) ||
                 bookingIdRaw.toLowerCase().contains(query) ||
+                ticketNumberRaw.toLowerCase().contains(query) ||
+                doc.id.toLowerCase().contains(query) ||
                 customerName.contains(query) ||
                 mobileNumber.contains(query);
             if (!matchesSearch) {
@@ -903,61 +1111,23 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
             }
           }
 
-          // Check ticket status
-          final isCanceled =
-              adminStatusRaw == 'canceled' ||
-              adminStatusRaw == 'cancelled' ||
-              adminStatusRaw.contains('cancel') ||
-              statusRaw == 'canceled' ||
-              statusRaw == 'cancelled' ||
-              statusRaw.contains('cancel') ||
-              engineerStatusRaw == 'canceled' ||
-              engineerStatusRaw == 'cancelled' ||
-              engineerStatusRaw.contains('cancel') ||
-              customerStatusRaw == 'canceled' ||
-              customerStatusRaw == 'cancelled' ||
-              customerStatusRaw.contains('cancel') ||
-              customerDecisionRaw.contains('cancel') ||
-              reasonCancelRaw.isNotEmpty ||
-              cancellationReasonRaw.isNotEmpty ||
-              data['cancelledAt'] != null ||
-              data['isCancelled'] == true ||
-              data['isCanceled'] == true;
-          final isAppointment = adminStatusRaw == 'appointment' && !isCanceled;
-          final isnotassigned =
-              (adminStatusRaw == 'not assigned' ||
-                  engineerStatusRaw == 'not assigned') &&
-              !isCanceled;
-          final iscompleted =
-              (engineerStatusRaw == 'completed' ||
-                  data['completedAt'] != null ||
-                  data['orderDelivered'] == true ||
-                  adminStatusRaw == 'delivered') &&
-              !isCanceled;
-          final isassigned =
-              engineerStatusRaw == 'Assigned'.toLowerCase() && !isCanceled;
-          final isothers =
-              (engineerStatusRaw == 'Pending for Approval'.toLowerCase() ||
-                  engineerStatusRaw == 'Pending for Spares'.toLowerCase() ||
-                  engineerStatusRaw == 'Under Observation'.toLowerCase()) &&
-              !isCanceled;
-
-          final normFilter = selectedFilter.toLowerCase().trim();
-          if (normFilter == 'canceled' || normFilter == 'cancelled') {
-            return isCanceled;
-          }
-          if (normFilter == 'assigned') return isassigned;
-          if (normFilter == 'completed') return iscompleted;
-          if (normFilter == 'not assigned' || normFilter == 'not assinged') {
-            return isnotassigned;
-          }
-          if (normFilter == 'open') {
-            return engineerStatusRaw == 'open';
-          }
-          if (normFilter == 'appointment') return isAppointment;
-          if (normFilter == 'others') return isothers;
-          return true; // 'All' and any fallback
+          return matchesTicketStatusFilter(data, selectedFilter);
         }).toList();
+
+        // Auto-open ticket details if navigated from a ticket notification
+        final targetDeepLinkId =
+            (widget.initialTicketId ?? widget.searchQuery ?? '').trim();
+        if (targetDeepLinkId.isNotEmpty && !_hasAutoOpenedNotificationTicket) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _hasAutoOpenedNotificationTicket) return;
+            _hasAutoOpenedNotificationTicket = true;
+            _openNotificationTargetTicket(
+              targetDeepLinkId,
+              docs: docs,
+              filteredDocs: filteredDocs,
+            );
+          });
+        }
 
         if (filteredDocs.isEmpty) {
           IconData emptyIcon = Icons.inbox_rounded;
@@ -1010,203 +1180,501 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           );
         }
 
-        // Auto-open ticket details if navigated from notification deep-link
-        if (widget.searchQuery != null &&
-            widget.searchQuery!.isNotEmpty &&
-            !_hasAutoOpenedNotificationTicket &&
-            filteredDocs.isNotEmpty) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && !_hasAutoOpenedNotificationTicket) {
-              _hasAutoOpenedNotificationTicket = true;
-              final targetIndex = filteredDocs.indexWhere((doc) {
-                final d = doc.data() as Map<String, dynamic>? ?? {};
-                final bId = (d['bookingId'] ?? d['ticketId'] ?? doc.id)
-                    .toString()
-                    .toLowerCase()
-                    .trim();
-                return bId == widget.searchQuery!.toLowerCase().trim();
-              });
-              final selectedIndex = targetIndex >= 0 ? targetIndex : 0;
-              final selectedDoc = filteredDocs[selectedIndex];
-              final docData = selectedDoc.data() as Map<String, dynamic>? ?? {};
-              _openTicketFromData(
-                context,
-                docData,
-                selectedDoc.id,
-                selectedIndex + 1,
-              );
-            }
-          });
-        }
+        final totalCount = filteredDocs.length;
+        final pagination = computeTicketPagination(
+          totalCount: totalCount,
+          requestedPage: _currentPage,
+          pageSize: _pageSize,
+        );
+        final pagedDocs = filteredDocs.sublist(
+          pagination.startIndex,
+          pagination.endIndex,
+        );
 
-        return ListView.separated(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          physics: const BouncingScrollPhysics(),
-          itemCount: filteredDocs.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 14),
-          itemBuilder: (context, index) {
-            final data = filteredDocs[index].data() as Map<String, dynamic>?;
-            if (data == null) return const SizedBox.shrink();
+        return Column(
+          children: [
+            Expanded(
+              child: ListView.separated(
+                controller: _listScrollController,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                physics: const BouncingScrollPhysics(),
+                itemCount: pagedDocs.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (context, index) {
+                  final doc = pagedDocs[index];
+                  final data = doc.data() as Map<String, dynamic>?;
+                  if (data == null) return const SizedBox.shrink();
 
-            final customer = customer_var.Customer(
-              bookingId: getField(data, [
-                'bookingId',
-                'ticketId',
-              ], filteredDocs[index].id),
-              customerName: getField(data, ['customerName', 'CustomerName']),
-              deviceType: getField(data, ['deviceType', 'description']),
-              deviceBrand: getField(data, ['deviceBrand']),
-              deviceCondition: getField(data, ['deviceCondition']),
-              message: getField(data, [
-                'issueDescription',
-                'message',
-                'Message',
-              ]),
-              timestamp: parseTimestamp(
-                data['timestamp'] ?? data['createdAt'] ?? data['updatedAt'],
+                  final customer = customer_var.Customer(
+                    bookingId: getField(data, ['bookingId', 'ticketId'], doc.id),
+                    customerName: getField(data, [
+                      'customerName',
+                      'CustomerName',
+                    ]),
+                    deviceType: getField(data, ['deviceType', 'description']),
+                    deviceBrand: getField(data, ['deviceBrand']),
+                    deviceCondition: getField(data, ['deviceCondition']),
+                    message: getField(data, [
+                      'issueDescription',
+                      'message',
+                      'Message',
+                    ]),
+                    timestamp: parseTimestamp(
+                      data['timestamp'] ??
+                          data['createdAt'] ??
+                          data['updatedAt'],
+                    ),
+                    address: getField(data, ['address', 'Address']),
+                    mobileNumber: getField(data, [
+                      'mobileNumber',
+                      'MobileNumber',
+                    ]),
+                    jobType: getField(data, ['jobType', 'JobType']),
+                    amount: getField(data, ['amount', 'paymentDetails']),
+                    customerid: getField(data, [
+                      'customerid',
+                      'id',
+                      'Id',
+                      'customerId',
+                    ]),
+                    customerType: getField(data, [
+                      'customerType',
+                      'customer_type',
+                      'CustomerType',
+                    ]),
+                    customerFileUrl: getField(data, ['customerFileUrl']),
+                    fileName: getField(data, ['fileName']),
+                  );
+                  String statusRaw = getField(data, [
+                    'engineerStatus',
+                    'statusDescription',
+                  ], '');
+                  final bool inferredCompleted = statusRaw
+                      .toLowerCase()
+                      .contains('complete');
+                  final durationInfo = _buildDurationInfo(
+                    ticketData: data,
+                    isCompleted: inferredCompleted,
+                    createdTs: customer.timestamp,
+                  );
+                  final adminStatus = getField(data, [
+                    'adminStatus',
+                  ], '').toLowerCase().trim();
+                  final rawTicketStatus = getField(data, [
+                    'status',
+                  ], '').toLowerCase().trim();
+                  final engStatus = statusRaw.toLowerCase().trim();
+                  final custStatus = (data['customerStatus'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+                  final custDecision = (data['Customer_decision'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+                  final reasonCancel = (data['Reason_cancel'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+                  final cancellationReason = (data['cancellationReason'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .trim();
+
+                  final isCanceled =
+                      adminStatus == 'canceled' ||
+                      adminStatus == 'cancelled' ||
+                      adminStatus.contains('cancel') ||
+                      rawTicketStatus == 'canceled' ||
+                      rawTicketStatus == 'cancelled' ||
+                      rawTicketStatus.contains('cancel') ||
+                      engStatus == 'canceled' ||
+                      engStatus == 'cancelled' ||
+                      engStatus.contains('cancel') ||
+                      custStatus == 'canceled' ||
+                      custStatus == 'cancelled' ||
+                      custStatus.contains('cancel') ||
+                      custDecision.contains('cancel') ||
+                      reasonCancel.isNotEmpty ||
+                      cancellationReason.isNotEmpty ||
+                      data['cancelledAt'] != null ||
+                      data['isCancelled'] == true ||
+                      data['isCanceled'] == true;
+                  final isAppointment =
+                      adminStatus == 'appointment' && !isCanceled;
+
+                  // Check if canceled by customer
+                  final isCanceledByCustomer =
+                      isCanceled &&
+                      (custDecision.contains('cancel') ||
+                          custStatus.contains('cancel') ||
+                          (data['cancelledByRole'] ?? '')
+                                  .toString()
+                                  .toLowerCase()
+                                  .trim() ==
+                              'customer');
+
+                  final status = statusRaw.isEmpty ? 'Not Assigned' : statusRaw;
+                  final displayStatus = isCanceled
+                      ? 'Cancelled'
+                      : isAppointment
+                      ? 'Appointment'
+                      : status;
+
+                  final assignedEmployee = getField(data, [
+                    'assignedEmployee',
+                  ], 'Not Assigned');
+                  final helperEngineer = _extractHelperName(data);
+                  final expectedVisitDate = (data['expectedVisitDate'] ?? '')
+                      .toString()
+                      .trim();
+                  final expectedVisitTime = (data['expectedVisitTime'] ?? '')
+                      .toString()
+                      .trim();
+                  final visitNotes = (data['visitNotes'] ?? '')
+                      .toString()
+                      .trim();
+                  final bool isCompleted =
+                      status.toLowerCase().contains('complete') ||
+                      data['completedAt'] != null ||
+                      data['orderDelivered'] == true ||
+                      adminStatus.toLowerCase() == 'delivered';
+
+                  final double? customerLat = data['latitude'] != null
+                      ? (data['latitude'] as num).toDouble()
+                      : null;
+                  final double? customerLng = data['longitude'] != null
+                      ? (data['longitude'] as num).toDouble()
+                      : null;
+
+                  return _buildCustomerCard(
+                    customer,
+                    pagination.startIndex + index + 1,
+                    displayStatus,
+                    assignedEmployee,
+                    isCompleted,
+                    isCanceled,
+                    isAppointment,
+                    isCanceledByCustomer,
+                    doc.id,
+                    screenWidth,
+                    screenHeight,
+                    getProportionalSize,
+                    durationInfo,
+                    customerLat,
+                    customerLng,
+                    helperEngineer: helperEngineer,
+                    expectedVisitDate: expectedVisitDate,
+                    expectedVisitTime: expectedVisitTime,
+                    visitNotes: visitNotes,
+                  );
+                },
               ),
-              address: getField(data, ['address', 'Address']),
-              mobileNumber: getField(data, ['mobileNumber', 'MobileNumber']),
-              jobType: getField(data, ['jobType', 'JobType']),
-              amount: getField(data, ['amount', 'paymentDetails']),
-              customerid: getField(data, [
-                'customerid',
-                'id',
-                'Id',
-                'customerId',
-              ]),
-              customerType: getField(data, [
-                'customerType',
-                'customer_type',
-                'CustomerType',
-              ]),
-              customerFileUrl: getField(data, ['customerFileUrl']),
-              fileName: getField(data, ['fileName']),
-            );
-            String statusRaw = getField(data, [
-              'engineerStatus',
-              'statusDescription',
-            ], '');
-            final bool inferredCompleted = statusRaw.toLowerCase().contains(
-              'complete',
-            );
-            final durationInfo = _buildDurationInfo(
-              ticketData: data,
-              isCompleted: inferredCompleted,
-              createdTs: customer.timestamp,
-            );
-            final adminStatus = getField(data, [
-              'adminStatus',
-            ], '').toLowerCase().trim();
-            final rawTicketStatus = getField(data, [
-              'status',
-            ], '').toLowerCase().trim();
-            final engStatus = statusRaw.toLowerCase().trim();
-            final custStatus = (data['customerStatus'] ?? '')
-                .toString()
-                .toLowerCase()
-                .trim();
-            final custDecision = (data['Customer_decision'] ?? '')
-                .toString()
-                .toLowerCase()
-                .trim();
-            final reasonCancel = (data['Reason_cancel'] ?? '')
-                .toString()
-                .toLowerCase()
-                .trim();
-            final cancellationReason = (data['cancellationReason'] ?? '')
-                .toString()
-                .toLowerCase()
-                .trim();
-
-            final isCanceled =
-                adminStatus == 'canceled' ||
-                adminStatus == 'cancelled' ||
-                adminStatus.contains('cancel') ||
-                rawTicketStatus == 'canceled' ||
-                rawTicketStatus == 'cancelled' ||
-                rawTicketStatus.contains('cancel') ||
-                engStatus == 'canceled' ||
-                engStatus == 'cancelled' ||
-                engStatus.contains('cancel') ||
-                custStatus == 'canceled' ||
-                custStatus == 'cancelled' ||
-                custStatus.contains('cancel') ||
-                custDecision.contains('cancel') ||
-                reasonCancel.isNotEmpty ||
-                cancellationReason.isNotEmpty ||
-                data['cancelledAt'] != null ||
-                data['isCancelled'] == true ||
-                data['isCanceled'] == true;
-            final isAppointment = adminStatus == 'appointment' && !isCanceled;
-
-            // Check if canceled by customer
-            final isCanceledByCustomer =
-                isCanceled &&
-                (custDecision.contains('cancel') ||
-                    custStatus.contains('cancel') ||
-                    (data['cancelledByRole'] ?? '')
-                            .toString()
-                            .toLowerCase()
-                            .trim() ==
-                        'customer');
-
-            final status = statusRaw.isEmpty ? 'Not Assigned' : statusRaw;
-            final displayStatus = isCanceled
-                ? 'Cancelled'
-                : isAppointment
-                ? 'Appointment'
-                : status;
-
-            final assignedEmployee = getField(data, [
-              'assignedEmployee',
-            ], 'Not Assigned');
-            final helperEngineer = _extractHelperName(data);
-            final expectedVisitDate = (data['expectedVisitDate'] ?? '')
-                .toString()
-                .trim();
-            final expectedVisitTime = (data['expectedVisitTime'] ?? '')
-                .toString()
-                .trim();
-            final visitNotes = (data['visitNotes'] ?? '').toString().trim();
-            final bool isCompleted =
-                status.toLowerCase().contains('complete') ||
-                data['completedAt'] != null ||
-                data['orderDelivered'] == true ||
-                adminStatus.toLowerCase() == 'delivered';
-
-            final double? customerLat = data['latitude'] != null
-                ? (data['latitude'] as num).toDouble()
-                : null;
-            final double? customerLng = data['longitude'] != null
-                ? (data['longitude'] as num).toDouble()
-                : null;
-
-            return _buildCustomerCard(
-              customer,
-              index + 1,
-              displayStatus,
-              assignedEmployee,
-              isCompleted,
-              isCanceled,
-              isAppointment,
-              isCanceledByCustomer,
-              filteredDocs[index].id,
-              screenWidth,
-              screenHeight,
-              getProportionalSize,
-              durationInfo,
-              customerLat,
-              customerLng,
-              helperEngineer: helperEngineer,
-              expectedVisitDate: expectedVisitDate,
-              expectedVisitTime: expectedVisitTime,
-              visitNotes: visitNotes,
-            );
-          },
+            ),
+            _buildPaginationBar(
+              currentPage: pagination.currentPage,
+              totalPages: pagination.totalPages,
+              startIndex: pagination.startIndex,
+              endIndex: pagination.endIndex,
+              totalCount: totalCount,
+            ),
+          ],
         );
       },
     );
+  }
+
+  Widget _buildPaginationBar({
+    required int currentPage,
+    required int totalPages,
+    required int startIndex,
+    required int endIndex,
+    required int totalCount,
+  }) {
+    final primaryColor = Theme.of(context).primaryColor;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: const Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Showing ${startIndex + 1}–$endIndex of $totalCount tickets',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              Text(
+                'Page $currentPage of $totalPages',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              OutlinedButton.icon(
+                onPressed: currentPage > 1
+                    ? () => _goToPage(currentPage - 1)
+                    : null,
+                icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                label: const Text('Previous'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: primaryColor,
+                  disabledForegroundColor: const Color(0xFF94A3B8),
+                  side: BorderSide(
+                    color: currentPage > 1
+                        ? const Color(0xFFCBD5E1)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: _buildPageNumberButtons(
+                      currentPage: currentPage,
+                      totalPages: totalPages,
+                      primaryColor: primaryColor,
+                    ),
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: currentPage < totalPages
+                    ? () => _goToPage(currentPage + 1)
+                    : null,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: primaryColor,
+                  disabledForegroundColor: const Color(0xFF94A3B8),
+                  side: BorderSide(
+                    color: currentPage < totalPages
+                        ? const Color(0xFFCBD5E1)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Next'),
+                    SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 18),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildPageNumberButtons({
+    required int currentPage,
+    required int totalPages,
+    required Color primaryColor,
+  }) {
+    final List<int> pages = [];
+    if (totalPages <= 5) {
+      for (int i = 1; i <= totalPages; i++) {
+        pages.add(i);
+      }
+    } else {
+      pages.add(1);
+      final int start = (currentPage - 1).clamp(2, totalPages - 3);
+      final int end = (currentPage + 1).clamp(4, totalPages - 1);
+      for (int i = start; i <= end; i++) {
+        if (!pages.contains(i)) pages.add(i);
+      }
+      if (!pages.contains(totalPages)) pages.add(totalPages);
+    }
+
+    final List<Widget> widgets = [];
+    int lastPage = 0;
+    for (final p in pages) {
+      if (lastPage != 0 && p - lastPage > 1) {
+        widgets.add(
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 3),
+            child: Text(
+              '...',
+              style: TextStyle(
+                color: Color(0xFF94A3B8),
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        );
+      }
+      final isSelected = p == currentPage;
+      widgets.add(
+        InkWell(
+          onTap: () => _goToPage(p),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 30,
+            height: 30,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              color: isSelected ? primaryColor : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isSelected ? primaryColor : const Color(0xFFE2E8F0),
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              '$p',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                color: isSelected ? Colors.white : const Color(0xFF334155),
+              ),
+            ),
+          ),
+        ),
+      );
+      lastPage = p;
+    }
+    return widgets;
+  }
+
+  Future<void> _openNotificationTargetTicket(
+    String targetId, {
+    required List<DocumentSnapshot> docs,
+    required List<DocumentSnapshot> filteredDocs,
+  }) async {
+    final targetIndex = docs.indexWhere((doc) {
+      final d = doc.data() as Map<String, dynamic>? ?? {};
+      return ticketMatchesIdentifier(d, doc.id, targetId);
+    });
+
+    if (targetIndex >= 0) {
+      final selectedDoc = docs[targetIndex];
+      final docData = selectedDoc.data() as Map<String, dynamic>? ?? {};
+      final filteredIdx = filteredDocs.indexWhere(
+        (d) => d.id == selectedDoc.id,
+      );
+      if (filteredIdx >= 0) {
+        final targetPage = (filteredIdx ~/ _pageSize) + 1;
+        if (mounted && targetPage != _currentPage) {
+          setState(() => _currentPage = targetPage);
+        }
+      }
+      if (!mounted) return;
+      _openTicketFromData(
+        context,
+        docData,
+        selectedDoc.id,
+        (filteredIdx >= 0 ? filteredIdx : targetIndex) + 1,
+      );
+      return;
+    }
+
+    // Fallback direct lookup in case one of the combined streams hasn't emitted
+    // the ticket yet or it lives under an alternate document ID/collection.
+    DocumentSnapshot<Map<String, dynamic>>? resolvedDoc;
+    for (final colName in const ['Raised_tickets', 'Admin_ticket_entry', 'Admin_details']) {
+      try {
+        final col = FirestoreService.instance.collection(colName);
+        final byId = await col.doc(targetId).get();
+        if (byId.exists && byId.data() != null) {
+          resolvedDoc = byId;
+          break;
+        }
+        final byBooking = await col
+            .where('bookingId', isEqualTo: targetId)
+            .limit(1)
+            .get();
+        if (byBooking.docs.isNotEmpty) {
+          resolvedDoc = byBooking.docs.first;
+          break;
+        }
+        final byTicket = await col
+            .where('ticketId', isEqualTo: targetId)
+            .limit(1)
+            .get();
+        if (byTicket.docs.isNotEmpty) {
+          resolvedDoc = byTicket.docs.first;
+          break;
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    if (resolvedDoc != null && resolvedDoc.data() != null) {
+      _openTicketFromData(
+        context,
+        resolvedDoc.data()!,
+        resolvedDoc.id,
+        1,
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Ticket #$targetId was not found or may have been deleted.',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFF334155),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
   }
 
   void _openTicketFromData(
@@ -1432,7 +1900,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
       child: Container(
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(15),
           border: Border.all(
             color: isProduct
                 ? const Color(0xFF10B981).withValues(alpha: 0.3)
@@ -1444,8 +1912,8 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.03),
-              blurRadius: 12,
-              offset: const Offset(0, 3),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
@@ -1453,17 +1921,17 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           children: [
             // Header Row
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 8),
               child: Row(
                 children: [
                   Container(
-                    width: 40,
-                    height: 40,
+                    width: 32,
+                    height: 32,
                     decoration: BoxDecoration(
                       color: isProduct
                           ? const Color(0xFFECFDF5)
                           : const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     child: Icon(
                       isProduct
@@ -1472,10 +1940,10 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       color: isProduct
                           ? const Color(0xFF059669)
                           : const Color(0xFF2563EB),
-                      size: 20,
+                      size: 16,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1485,13 +1953,13 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                             Text(
                               customer.bookingId,
                               style: const TextStyle(
-                                fontSize: 15,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w900,
                                 color: Color(0xFF0F172A),
                                 letterSpacing: -0.3,
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             Expanded(
                               child: Text.rich(
                                 TextSpan(
@@ -1499,7 +1967,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                       ? '·  '
                                       : '',
                                   style: const TextStyle(
-                                    fontSize: 14,
+                                    fontSize: 13,
                                     color: Color(0xFF64748B),
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -1508,7 +1976,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                       TextSpan(
                                         text: customer.customerName,
                                         style: const TextStyle(
-                                          fontSize: 16,
+                                          fontSize: 14,
                                           color: Color.fromARGB(255, 0, 0, 0),
                                           fontWeight: FontWeight.bold,
                                         ),
@@ -1521,14 +1989,14 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Row(
                           children: [
                             if (isAMC) ...[
                               Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
+                                  horizontal: 5,
+                                  vertical: 1.5,
                                 ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFFFFBEB),
@@ -1545,14 +2013,14 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                   children: [
                                     Icon(
                                       Icons.star_rounded,
-                                      size: 11,
+                                      size: 10,
                                       color: Color(0xFFD97706),
                                     ),
                                     SizedBox(width: 2),
                                     Text(
                                       'AMC',
                                       style: TextStyle(
-                                        fontSize: 9.5,
+                                        fontSize: 9,
                                         fontWeight: FontWeight.w900,
                                         color: Color(0xFFD97706),
                                       ),
@@ -1560,12 +2028,12 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 5),
+                              const SizedBox(width: 4),
                             ],
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
+                                horizontal: 5,
+                                vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
                                 color: isProduct
@@ -1590,7 +2058,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                     isProduct
                                         ? Icons.inventory_2_rounded
                                         : Icons.handyman_rounded,
-                                    size: 10,
+                                    size: 9.5,
                                     color: isProduct
                                         ? const Color(0xFF059669)
                                         : const Color(0xFF2563EB),
@@ -1599,7 +2067,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                   Text(
                                     isProduct ? 'Product' : 'Service',
                                     style: TextStyle(
-                                      fontSize: 9.5,
+                                      fontSize: 9,
                                       fontWeight: FontWeight.w900,
                                       color: isProduct
                                           ? const Color(0xFF059669)
@@ -1614,14 +2082,15 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
+                      horizontal: 8,
+                      vertical: 3.5,
                     ),
                     decoration: BoxDecoration(
                       color: statusColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: statusColor.withValues(alpha: 0.2),
                       ),
@@ -1631,14 +2100,14 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       style: TextStyle(
                         color: statusColor,
                         fontWeight: FontWeight.w800,
-                        fontSize: 11.5,
+                        fontSize: 10.5,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 2),
                   const Icon(
                     Icons.chevron_right_rounded,
-                    size: 18,
+                    size: 16,
                     color: Color(0xFF94A3B8),
                   ),
                 ],
@@ -1649,7 +2118,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
             // Card Body Information
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
               child: Column(
                 children: [
                   Row(
@@ -1658,12 +2127,12 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                         isProduct
                             ? Icons.inventory_2_outlined
                             : Icons.laptop_mac_rounded,
-                        size: 15,
+                        size: 14,
                         color: isProduct
                             ? const Color(0xFF059669)
                             : primaryColor,
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           isProduct
@@ -1681,7 +2150,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                                 ? customer.deviceBrand
                                                 : 'General Service'))),
                           style: const TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 12.5,
                             color: Color(0xFF0F172A),
                             fontWeight: FontWeight.w700,
                           ),
@@ -1690,17 +2159,17 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                         ),
                       ),
                       if (customer.mobileNumber.isNotEmpty) ...[
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         const Icon(
                           Icons.phone_outlined,
-                          size: 13,
+                          size: 12,
                           color: Color(0xFF64748B),
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 3),
                         Text(
                           customer.mobileNumber,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             color: Color(0xFF64748B),
                             fontWeight: FontWeight.w600,
                           ),
@@ -1708,26 +2177,26 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       ],
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 4),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Icon(
                         Icons.location_on_outlined,
-                        size: 15,
+                        size: 14,
                         color: Color(0xFF64748B),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           customer.address.isNotEmpty
                               ? customer.address
                               : 'No address provided',
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             color: Color(0xFF64748B),
                             fontWeight: FontWeight.w500,
-                            height: 1.3,
+                            height: 1.25,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1736,42 +2205,50 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                     ],
                   ),
                   if (assignedEmployee != 'Not Assigned') ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 4),
                     Row(
                       children: [
                         const Icon(
                           Icons.person_outline_rounded,
-                          size: 15,
+                          size: 14,
                           color: Color(0xFF0984E3),
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Assigned: $assignedEmployee',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFF0984E3),
-                            fontWeight: FontWeight.w700,
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Assigned: $assignedEmployee',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFF0984E3),
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ],
                     ),
                   ],
                   if (helperEngineer.isNotEmpty) ...[
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Row(
                       children: [
                         const Icon(
                           Icons.handshake_outlined,
-                          size: 15,
+                          size: 14,
                           color: Color(0xFFD97706),
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Helper: $helperEngineer',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFFD97706),
-                            fontWeight: FontWeight.w700,
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Helper: $helperEngineer',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFFD97706),
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ],
@@ -1779,20 +2256,20 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                   ],
                   if (expectedVisitDate.isNotEmpty &&
                       expectedVisitTime.isNotEmpty) ...[
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Row(
                       children: [
                         const Icon(
                           Icons.event_available_rounded,
-                          size: 15,
+                          size: 14,
                           color: Color(0xFF10B981),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             'Visit: $expectedVisitDate at $expectedVisitTime',
                             style: const TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               color: Color(0xFF059669),
                               fontWeight: FontWeight.w700,
                             ),
@@ -1809,11 +2286,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
             // Footer Bar Container
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: const BoxDecoration(
                 color: Color(0xFFF8FAFC),
                 borderRadius: BorderRadius.vertical(
-                  bottom: Radius.circular(20),
+                  bottom: Radius.circular(15),
                 ),
               ),
               child: Row(
@@ -1823,7 +2300,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                     children: [
                       const Icon(
                         Icons.calendar_today_rounded,
-                        size: 12,
+                        size: 11,
                         color: Color(0xFF64748B),
                       ),
                       const SizedBox(width: 4),
@@ -1832,7 +2309,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           'dd MMM yyyy',
                         ).format(customer.timestamp.toDate()),
                         style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           color: Color(0xFF64748B),
                           fontWeight: FontWeight.w600,
                         ),
@@ -1841,14 +2318,14 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                         const SizedBox(width: 8),
                         const Icon(
                           Icons.schedule_rounded,
-                          size: 12,
+                          size: 11,
                           color: Color(0xFF64748B),
                         ),
                         const SizedBox(width: 3),
                         Text(
                           durationInfo['text'] ?? '',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w600,
                             color:
                                 durationInfo['color'] as Color? ??
@@ -1863,7 +2340,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       Text(
                         'View Details',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w800,
                           color: primaryColor,
                         ),
@@ -1871,7 +2348,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                       const SizedBox(width: 2),
                       Icon(
                         Icons.arrow_forward_rounded,
-                        size: 12,
+                        size: 11.5,
                         color: primaryColor,
                       ),
                     ],
@@ -1883,25 +2360,25 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
+                  horizontal: 10,
+                  vertical: 5,
                 ),
-                margin: const EdgeInsets.all(12),
+                margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                 decoration: BoxDecoration(
                   color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: Colors.red.shade200),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.info_outline, color: Colors.red, size: 16),
-                    const SizedBox(width: 8),
+                    const Icon(Icons.info_outline, color: Colors.red, size: 14),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'This ticket was cancelled by ${customer.customerName}',
                         style: const TextStyle(
                           color: Colors.red,
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -1913,25 +2390,25 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
+                  horizontal: 10,
+                  vertical: 5,
                 ),
-                margin: const EdgeInsets.all(12),
+                margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                 decoration: BoxDecoration(
                   color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: Colors.red.shade200),
                 ),
                 child: const Row(
                   children: [
-                    Icon(Icons.cancel_outlined, color: Colors.red, size: 16),
-                    SizedBox(width: 8),
+                    Icon(Icons.cancel_outlined, color: Colors.red, size: 14),
+                    SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'This ticket has been cancelled by Admin',
                         style: TextStyle(
                           color: Colors.red,
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -2646,6 +3123,14 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                               ),
                             ],
                           ),
+                        ),
+
+                        const SizedBox(height: 20),
+
+                        TicketRemindersSection.forCustomer(
+                          customer: customer,
+                          primaryColor: primaryColor,
+                          assignedEmployee: assignedEmployee,
                         ),
 
                         const SizedBox(height: 20),

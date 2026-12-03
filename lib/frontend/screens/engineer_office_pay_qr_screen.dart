@@ -237,12 +237,15 @@ class _EngineerOfficePayQRScreenState extends State<EngineerOfficePayQRScreen> {
                                 size: 16,
                               ),
                               SizedBox(width: 6),
-                              Text(
-                                'Official Office Collection QR',
-                                style: TextStyle(
-                                  color: Color(0xFF15803D),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                              Flexible(
+                                child: Text(
+                                  'Official Office Collection QR',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Color(0xFF15803D),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                             ],
@@ -345,32 +348,37 @@ class _EngineerOfficePayQRScreenState extends State<EngineerOfficePayQRScreen> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
-                child: Image.file(
-                  _cachedFile!,
-                  height: 240,
-                  width: 240,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => Container(
-                    height: 240,
-                    width: 240,
-                    color: const Color(0xFFF8FAFC),
-                    child: const Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.broken_image_outlined,
-                          size: 48,
-                          color: Color(0xFF94A3B8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: 240,
+                    maxHeight: 240,
+                  ),
+                  child: AspectRatio(
+                    aspectRatio: 1,
+                    child: Image.file(
+                      _cachedFile!,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => Container(
+                        color: const Color(0xFFF8FAFC),
+                        child: const Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.broken_image_outlined,
+                              size: 48,
+                              color: Color(0xFF94A3B8),
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Failed to load image',
+                              style: TextStyle(
+                                color: Color(0xFF64748B),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
                         ),
-                        SizedBox(height: 8),
-                        Text(
-                          'Failed to load image',
-                          style: TextStyle(
-                            color: Color(0xFF64748B),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -508,70 +516,77 @@ class _EngineerOfficePayQRScreenState extends State<EngineerOfficePayQRScreen> {
   }
 
   void _openZoomDialog(BuildContext context, File qrFile) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final maxQrSide = (screenSize.width * 0.72).clamp(180.0, 320.0);
+    final maxQrHeight = (screenSize.height * 0.45).clamp(180.0, 320.0);
+    final qrSide = maxQrSide < maxQrHeight ? maxQrSide : maxQrHeight;
+
     showDialog(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.85),
       builder: (dialogCtx) => Dialog(
         backgroundColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Align(
-              alignment: Alignment.topRight,
-              child: IconButton(
-                icon: const Icon(
-                  Icons.close_rounded,
-                  color: Colors.white,
-                  size: 28,
-                ),
-                onPressed: () => Navigator.of(dialogCtx).pop(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'Scan Office Pay QR',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF0F172A),
-                    ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Align(
+                alignment: Alignment.topRight,
+                child: IconButton(
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: Colors.white,
+                    size: 28,
                   ),
-                  const SizedBox(height: 16),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: InteractiveViewer(
-                      minScale: 0.8,
-                      maxScale: 3.5,
-                      child: Image.file(
-                        qrFile,
-                        height: 320,
-                        width: 320,
-                        fit: BoxFit.contain,
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Scan Office Pay QR',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Pinch to zoom if required',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF64748B),
+                    const SizedBox(height: 16),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: InteractiveViewer(
+                        minScale: 0.8,
+                        maxScale: 3.5,
+                        child: Image.file(
+                          qrFile,
+                          height: qrSide,
+                          width: qrSide,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Pinch to zoom if required',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFF64748B),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

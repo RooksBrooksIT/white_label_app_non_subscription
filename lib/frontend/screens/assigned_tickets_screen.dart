@@ -185,137 +185,136 @@ class AssignedTicketsScreen extends StatelessWidget {
                       size: 24,
                     ),
                   ),
-                  const SizedBox(width: 16),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                customerName,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 16,
-                                  color: ProfessionalTheme.textPrimary(context),
-                                  letterSpacing: -0.3,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (booking.isCanceled) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFEF2F2),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(
-                                      0xFFEF4444,
-                                    ).withValues(alpha: 0.5),
+                        Text(
+                          customerName,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                            color: ProfessionalTheme.textPrimary(context),
+                            letterSpacing: -0.3,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (booking.isCanceled || isHelper || isPrimary) ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              if (booking.isCanceled)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
                                   ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.cancel_rounded,
-                                      size: 10,
-                                      color: Color(0xFFDC2626),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF2F2),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(
+                                        0xFFEF4444,
+                                      ).withValues(alpha: 0.5),
                                     ),
-                                    SizedBox(width: 3),
-                                    Text(
-                                      'CANCELLED',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w800,
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.cancel_rounded,
+                                        size: 10,
                                         color: Color(0xFFDC2626),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ] else if (isHelper) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFEF3C7),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(
-                                      0xFFF59E0B,
-                                    ).withValues(alpha: 0.5),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'CANCELLED',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.lock_rounded,
-                                      size: 10,
-                                      color: Color(0xFFD97706),
+                                )
+                              else if (isHelper)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(
+                                        0xFFF59E0B,
+                                      ).withValues(alpha: 0.5),
                                     ),
-                                    SizedBox(width: 3),
-                                    Text(
-                                      'HELPER ASSIGNED (READ-ONLY)',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w800,
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.lock_rounded,
+                                        size: 10,
                                         color: Color(0xFFD97706),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ] else if (isPrimary) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFEFF6FF),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(
-                                      0xFF3B82F6,
-                                    ).withValues(alpha: 0.5),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'HELPER ASSIGNED (READ-ONLY)',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFFD97706),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.badge_rounded,
-                                      size: 10,
-                                      color: Color(0xFF1D4ED8),
+                                )
+                              else if (isPrimary)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(
+                                        0xFF3B82F6,
+                                      ).withValues(alpha: 0.5),
                                     ),
-                                    SizedBox(width: 3),
-                                    Text(
-                                      'PRIMARY ENGINEER',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w800,
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.badge_rounded,
+                                        size: 10,
                                         color: Color(0xFF1D4ED8),
                                       ),
-                                    ),
-                                  ],
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'PRIMARY ENGINEER',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF1D4ED8),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
                             ],
-                          ],
-                        ),
+                          ),
+                        ],
                         const SizedBox(height: 4),
                         Text(
                           serviceName,
@@ -330,30 +329,36 @@ class AssignedTicketsScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: booking.isCanceled
-                          ? const Color(0xFFFEF2F2)
-                          : ProfessionalTheme.primaryExtraLight(context),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: booking.isCanceled
-                            ? const Color(0xFFFCA5A5)
-                            : ProfessionalTheme.borderLight(context),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 112),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
                       ),
-                    ),
-                    child: Text(
-                      booking.isCanceled ? 'CANCELLED' : status.toUpperCase(),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 11,
+                      decoration: BoxDecoration(
                         color: booking.isCanceled
-                            ? const Color(0xFFDC2626)
-                            : ProfessionalTheme.primary(context),
+                            ? const Color(0xFFFEF2F2)
+                            : ProfessionalTheme.primaryExtraLight(context),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: booking.isCanceled
+                              ? const Color(0xFFFCA5A5)
+                              : ProfessionalTheme.borderLight(context),
+                        ),
+                      ),
+                      child: Text(
+                        booking.isCanceled ? 'CANCELLED' : status.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 10.5,
+                          color: booking.isCanceled
+                              ? const Color(0xFFDC2626)
+                              : ProfessionalTheme.primary(context),
+                        ),
                       ),
                     ),
                   ),

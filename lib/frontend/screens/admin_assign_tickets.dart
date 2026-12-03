@@ -9,6 +9,8 @@ import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.d
 import 'package:subscription_rooks_app/frontend/screens/admin_deliverytickets_screen.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
+import 'package:subscription_rooks_app/models/reminder_model.dart';
+import 'package:subscription_rooks_app/frontend/screens/reminders/create_edit_reminder_screen.dart';
 
 class CreateTickets extends StatefulWidget {
   final String customerId;
@@ -110,6 +112,8 @@ class _CreateTicketsState extends State<CreateTickets> {
   // Success step results
   String _createdTicketId = '';
   String _createdCustomerId = '';
+  bool _configureReminderAfterCreate = false;
+  ReminderTicketContext? _createdTicketContext;
 
   @override
   void initState() {
@@ -838,11 +842,53 @@ class _CreateTicketsState extends State<CreateTickets> {
         }
       }
 
+      final rawCustType =
+          (_selectedCustomer?['customerType'] ??
+                  _selectedCustomer?['type'] ??
+                  '')
+              .toString()
+              .toLowerCase();
+      final isAmcCustomer =
+          rawCustType.contains('amc') ||
+          _selectedCustomer?['isAmc'] == true ||
+          customerIdToUse.toUpperCase().contains('AMC');
+      final createdContext = ReminderTicketContext(
+        ticketId: generatedTicketId,
+        customerId: customerIdToUse,
+        customerType: isAmcCustomer ? 'amc' : 'normal',
+        customerName: customerDisplayName,
+        customerPhone: (ticketData['mobileNumber'] ?? '').toString().trim(),
+        customerEmail:
+            (_selectedCustomer?['email'] ??
+                    _selectedCustomer?['emailAddress'] ??
+                    '')
+                .toString()
+                .trim(),
+        customerAddress: (ticketData['address'] ?? '').toString().trim(),
+        jobType: jobType,
+        deviceType: actualDeviceType,
+        deviceBrand: actualDeviceBrand,
+        issueDescription: issueDescriptionText,
+        assignedEmployee: assignedEngineerName,
+        assignedEngineerId: _selectedEngineerId ?? '',
+      );
+
       setState(() {
         _createdTicketId = generatedTicketId;
         _createdCustomerId = customerIdToUse;
+        _createdTicketContext = createdContext;
         _currentStep = 4; // Success step
       });
+
+      if (_configureReminderAfterCreate && mounted) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                CreateEditReminderScreen(ticketContext: createdContext),
+          ),
+        );
+      }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -2563,7 +2609,51 @@ class _CreateTicketsState extends State<CreateTickets> {
           ],
         ),
 
-        const SizedBox(height: 28),
+        const SizedBox(height: 20),
+
+        Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _configureReminderAfterCreate
+                  ? const Color(0xFF1D4ED8)
+                  : const Color(0xFFE2E8F0),
+            ),
+          ),
+          child: SwitchListTile.adaptive(
+            value: _configureReminderAfterCreate,
+            onChanged: (val) =>
+                setState(() => _configureReminderAfterCreate = val),
+            activeThumbColor: const Color(0xFF1D4ED8),
+            secondary: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.notifications_active_outlined,
+                color: Color(0xFF1D4ED8),
+                size: 20,
+              ),
+            ),
+            title: const Text(
+              'Configure Reminder (Optional)',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+                color: Color(0xFF0F172A),
+              ),
+            ),
+            subtitle: const Text(
+              'Open reminder setup after creating this ticket to schedule warranty, renewal, or maintenance alerts.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 20),
 
         SizedBox(
           width: double.infinity,
@@ -2902,7 +2992,46 @@ class _CreateTicketsState extends State<CreateTickets> {
               ),
             ),
 
-            const SizedBox(height: 28),
+            const SizedBox(height: 24),
+
+            if (_createdTicketContext != null) ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CreateEditReminderScreen(
+                          ticketContext: _createdTicketContext,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(
+                    Icons.notifications_active_outlined,
+                    size: 18,
+                  ),
+                  label: const Text(
+                    'Configure Reminder (Optional)',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF1D4ED8),
+                    side: const BorderSide(color: Color(0xFF93C5FD)),
+                    backgroundColor: const Color(0xFFEFF6FF),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
 
             Row(
               children: [

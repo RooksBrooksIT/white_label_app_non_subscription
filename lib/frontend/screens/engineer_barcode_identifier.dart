@@ -347,6 +347,8 @@ class _EngineerBarcodeIdentifierScreenState
                                 ),
                                 Text(
                                   widget.userName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: Theme.of(
                                       context,
@@ -503,7 +505,7 @@ class _EngineerBarcodeIdentifierScreenState
 
   Widget _buildLoadingState() {
     return Container(
-      height: 300,
+      constraints: const BoxConstraints(minHeight: 260),
       margin: const EdgeInsets.all(16),
       child: Center(
         child: Column(
@@ -943,6 +945,8 @@ class _EngineerBarcodeIdentifierScreenState
         ),
         child: Text(
           text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
       ),

@@ -666,45 +666,55 @@ class _EngineerAttendanceScreenState extends State<EngineerAttendanceScreen> {
                     if (_isLoading)
                       const Center(child: CircularProgressIndicator())
                     else
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              onPressed: _handleAccept,
-                              icon: const Icon(Icons.check_circle),
-                              label: const Text('Accept Shift'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 16,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _handleAbsent,
-                              icon: const Icon(Icons.cancel),
-                              label: const Text('Mark Absent'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.red,
-                                side: const BorderSide(color: Colors.red),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 16,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  onPressed: _handleAccept,
+                                  icon: const Icon(Icons.check_circle, size: 18),
+                                  label: const Text(
+                                    'Accept Shift',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.green,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 16,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: _handleAbsent,
+                                  icon: const Icon(Icons.cancel, size: 18),
+                                  label: const Text(
+                                    'Mark Absent',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.red,
+                                    side: const BorderSide(color: Colors.red),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 16,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
                   ] else ...[
                     // Status already set message
                     Container(
@@ -724,13 +734,15 @@ class _EngineerAttendanceScreenState extends State<EngineerAttendanceScreen> {
                             color: statusColor,
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            status == 'Present'
-                                ? 'You have accepted this shift'
-                                : 'You have marked absent',
-                            style: TextStyle(
-                              color: statusColor,
-                              fontWeight: FontWeight.bold,
+                          Flexible(
+                            child: Text(
+                              status == 'Present'
+                                  ? 'You have accepted this shift'
+                                  : 'You have marked absent',
+                              style: TextStyle(
+                                color: statusColor,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
@@ -757,19 +769,23 @@ class _EngineerAttendanceScreenState extends State<EngineerAttendanceScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (icon != null) ...[
             Icon(icon, size: 20, color: Colors.grey),
             const SizedBox(width: 12),
           ],
           Text(label, style: const TextStyle(color: Colors.grey, fontSize: 16)),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-              color: valueColor ?? Colors.black87,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+                color: valueColor ?? Colors.black87,
+              ),
             ),
           ),
         ],
