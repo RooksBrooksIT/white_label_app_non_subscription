@@ -93,7 +93,7 @@ class _ReminderAccessGateState extends State<ReminderAccessGate> {
 
     if (_isChecking && _accessResult == null) {
       return Scaffold(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           backgroundColor: Colors.white,
           elevation: 0.5,
@@ -183,7 +183,7 @@ class ReminderUpgradeScreen extends StatelessWidget {
         : 'Current Plan';
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0.5,

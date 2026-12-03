@@ -223,7 +223,7 @@ class _CustomerDeviceTypeState extends State<CustomerDeviceType> {
     final isMobile = ResponsiveHelper.isMobile;
     final primary = Theme.of(context).primaryColor;
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Column(
         children: [
           // Top Header Banner with Admin Branding Gradient

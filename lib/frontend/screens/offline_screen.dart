@@ -82,7 +82,7 @@ class _OfflineScreenState extends State<OfflineScreen>
     return PopScope(
       canPop: false, // Prevent back navigation while offline
       child: Scaffold(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         body: SafeArea(
           child: ResponsiveWrapper(
             maxWidth: 440.0,

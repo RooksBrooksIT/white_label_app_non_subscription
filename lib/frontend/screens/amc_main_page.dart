@@ -149,7 +149,7 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF1F5F9),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Theme.of(context).primaryColor,
         elevation: 0,
@@ -4204,7 +4204,7 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
         SystemNavigator.pop();
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: _buildAppBar(),
         body: isLoading
             ? Center(

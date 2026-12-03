@@ -132,7 +132,7 @@ class _BarcodeIdentifierScreenState extends State<BarcodeIdentifierScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       // ── AppBar ─────────────────────────────
       appBar: AppBar(
         backgroundColor: Colors.white,

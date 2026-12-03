@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:subscription_rooks_app/firebase_options.dart';
@@ -111,7 +112,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           title: 'Servnex',
           theme: ThemeService.instance.themeData,
           builder: (context, child) {
-            return ConnectivityOverlay(child: child ?? const SizedBox.shrink());
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: ThemeService.instance.isDarkMode
+                  ? SystemUiOverlayStyle.light
+                  : SystemUiOverlayStyle.dark,
+              child: ConnectivityOverlay(child: child ?? const SizedBox.shrink()),
+            );
           },
           home: const SplashScreen(),
         );

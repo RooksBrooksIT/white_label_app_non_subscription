@@ -25,7 +25,7 @@ class CustomerNotificationsPage extends StatelessWidget {
     final primaryColor = ThemeService.instance.primaryColor;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: Text(
           'Notifications',

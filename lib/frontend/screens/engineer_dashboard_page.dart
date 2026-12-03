@@ -2303,7 +2303,7 @@ class _EngineerPageState extends State<EngineerPage> {
         },
         child: Scaffold(
           key: _scaffoldKey,
-          backgroundColor: const Color(0xFFF8FAFC),
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           endDrawer: ProfessionalNavigationDrawer(
             userName: widget.userName,
             userEmail: widget.userEmail,
@@ -6807,7 +6807,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     final mobileNumber = (widget.booking.mobileNumber).trim();
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0.5,
