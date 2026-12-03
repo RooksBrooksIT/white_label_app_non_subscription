@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/attendance_service.dart';
+import 'package:subscription_rooks_app/services/location_service.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_dashboard_page.dart';
@@ -555,6 +556,8 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
     try {
       if (nextIsOnline) {
         await AttendanceService.instance.checkIn(widget.engineerName);
+      } else {
+        await LocationService.instance.stopTracking(widget.engineerName);
       }
 
       await _updateBackendOnlineStatus(nextIsOnline);

@@ -22,6 +22,8 @@ class LocationService {
   bool get isTracking => _isTracking;
   String? _currentEngineerId;
   DateTime? _lastFirestoreUpdate;
+  int _trackingEpoch = 0;
+  Timer? _reconnectTimer;
   String _sanitizePath(String path) {
     return path.replaceAll(RegExp(r'[.#$\[\]/]'), '_');
   }
@@ -55,18 +57,36 @@ class LocationService {
 
   /// Starts live location tracking for the specified engineer
   Future<bool> startTracking(String engineerId, {String? bookingId}) async {
-    await _ensureAuthenticated();
-
     if (_isTracking && _currentEngineerId == engineerId) {
+      await _ensureAuthenticated();
+      if (!_isTracking || _currentEngineerId != engineerId) {
+        return false;
+      }
       if (bookingId != null) {
         _updateActiveBooking(engineerId, bookingId);
       }
       return true;
     }
 
-    // 1. Request Permissions
+    final int epoch = ++_trackingEpoch;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+
+    await _ensureAuthenticated();
+    if (epoch != _trackingEpoch) return false;
+
+    // 1. Request Permissions only when starting tracking
     bool hasPermission = await _handlePermissions();
-    if (!hasPermission) return false;
+    if (epoch != _trackingEpoch || !hasPermission) return false;
+
+    // Cancel any stale stream subscription before starting a new one
+    try {
+      await _positionSubscription?.cancel();
+    } catch (e) {
+      debugPrint('Error canceling previous location stream: $e');
+    }
+    _positionSubscription = null;
+    if (epoch != _trackingEpoch) return false;
 
     _currentEngineerId = engineerId;
 
@@ -112,13 +132,22 @@ class LocationService {
   /// Attempts to restart tracking if disconnected
   void _reconnectTracking(String engineerId) {
     debugPrint('Attempting to reconnect location tracking...');
-    Future.delayed(const Duration(seconds: 10), () {
-      if (_isTracking) startTracking(engineerId);
+    _reconnectTimer?.cancel();
+    final int epoch = _trackingEpoch;
+    _reconnectTimer = Timer(const Duration(seconds: 10), () {
+      if (_isTracking &&
+          _currentEngineerId == engineerId &&
+          epoch == _trackingEpoch) {
+        startTracking(engineerId);
+      }
     });
   }
 
   /// Stops tracking and updates status to offline
   Future<void> stopTracking(String engineerId) async {
+    ++_trackingEpoch;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     try {
       await _positionSubscription?.cancel();
     } catch (e) {
@@ -127,7 +156,7 @@ class LocationService {
     _positionSubscription = null;
     _isTracking = false;
     _currentEngineerId = null;
-    _setOnlineStatus(engineerId, false);
+    await _setOnlineStatus(engineerId, false);
   }
 
   Future<void> updateDatabase(
@@ -317,24 +346,29 @@ class LocationService {
     }
 
     // For background tracking on Android and iOS (skip on web)
-    if (!kIsWeb &&
+    if (permission != LocationPermission.always &&
+        !kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS)) {
-      // Request 'locationAlways' specifically for background support if needed
-      var alwaysStatus = await Permission.locationAlways.status;
-      if (!alwaysStatus.isGranted) {
-        debugPrint(
-          'LocationService: Requesting "Always" permission for background tracking.',
-        );
-        alwaysStatus = await Permission.locationAlways.request();
-
-        if (alwaysStatus.isPermanentlyDenied) {
+      try {
+        // Request 'locationAlways' specifically for background support if needed
+        var alwaysStatus = await Permission.locationAlways.status;
+        if (!alwaysStatus.isGranted) {
           debugPrint(
-            'LocationService: "Always" permission permanently denied.',
+            'LocationService: Requesting "Always" permission for background tracking.',
           );
-          // On some versions of Android, user might need to go to settings
-          // openAppSettings();
+          alwaysStatus = await Permission.locationAlways.request();
+
+          if (alwaysStatus.isPermanentlyDenied) {
+            debugPrint(
+              'LocationService: "Always" permission permanently denied.',
+            );
+          }
         }
+      } catch (e) {
+        debugPrint(
+          'LocationService: Background permission check skipped/failed: $e',
+        );
       }
     }
 
