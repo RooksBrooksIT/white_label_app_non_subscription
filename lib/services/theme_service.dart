@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_fonts/google_fonts.dart';
@@ -34,9 +35,26 @@ class ThemeService extends ChangeNotifier {
   ThemeService._();
   static final ThemeService instance = ThemeService._();
 
+  /// Derives a harmonious lighter shade from [primary] for secondary accents
+  /// and gradients.
+  static Color deriveSecondaryColor(Color primary) {
+    final hsl = HSLColor.fromColor(primary);
+    final targetLightness = (hsl.lightness + 0.16).clamp(0.35, 0.82);
+    return hsl.withLightness(targetLightness).toColor();
+  }
+
+  /// Derives a subtle, uniform tinted surface/scaffold background from [primary].
+  static Color deriveBackgroundColor(Color primary, {bool isDarkMode = false}) {
+    if (isDarkMode) return const Color(0xFF121212);
+    return Color.alphaBlend(
+      primary.withValues(alpha: 0.06),
+      Colors.white,
+    );
+  }
+
   Color _primaryColor = Colors.black;
-  Color _secondaryColor = Colors.grey;
-  Color _backgroundColor = Colors.white;
+  Color _secondaryColor = deriveSecondaryColor(Colors.black);
+  Color _backgroundColor = deriveBackgroundColor(Colors.black);
   bool _isDarkMode = false;
   String _fontFamily = 'Roboto';
   String _appName = 'ServNex';
@@ -58,6 +76,7 @@ class ThemeService extends ChangeNotifier {
       primaryColor: _primaryColor,
       colorScheme: ColorScheme.fromSeed(
         seedColor: _primaryColor,
+        primary: _primaryColor,
         secondary: _secondaryColor,
         brightness: _isDarkMode ? Brightness.dark : Brightness.light,
         surface:
@@ -70,11 +89,13 @@ class ThemeService extends ChangeNotifier {
       appBarTheme: AppBarTheme(
         backgroundColor: _backgroundColor,
         foregroundColor:
-            _isDarkMode ||
-                _backgroundColor.computeLuminance() < 0.5 ||
-                _primaryColor.computeLuminance() < 0.5
+            _isDarkMode || _backgroundColor.computeLuminance() < 0.5
             ? Colors.white
-            : Colors.black,
+            : const Color(0xFF0F172A),
+        systemOverlayStyle:
+            _isDarkMode || _backgroundColor.computeLuminance() < 0.5
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
         elevation: 0,
       ),
       pageTransitionsTheme: PageTransitionsTheme(
@@ -121,6 +142,7 @@ class ThemeService extends ChangeNotifier {
       appBarTheme: const AppBarTheme(
         backgroundColor: background,
         foregroundColor: Colors.black,
+        systemOverlayStyle: SystemUiOverlayStyle.dark,
         elevation: 0,
       ),
       pageTransitionsTheme: PageTransitionsTheme(
@@ -147,21 +169,16 @@ class ThemeService extends ChangeNotifier {
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final primaryValue = prefs.getInt('primaryColor');
-    final secondaryValue = prefs.getInt('secondaryColor');
-    final backgroundValue = prefs.getInt('backgroundColor');
-
-    if (primaryValue != null) _primaryColor = Color(primaryValue);
-    if (secondaryValue != null) _secondaryColor = Color(secondaryValue);
-    if (backgroundValue != null) {
-      _backgroundColor = Color(backgroundValue);
-    } else {
-      // Default based on mode if not set
-      _backgroundColor = prefs.getBool('isDarkMode') == true
-          ? const Color(0xFF121212)
-          : Colors.white;
-    }
 
     _isDarkMode = prefs.getBool('isDarkMode') ?? false;
+    if (primaryValue != null) {
+      _primaryColor = Color(primaryValue);
+    }
+    _secondaryColor = deriveSecondaryColor(_primaryColor);
+    _backgroundColor = deriveBackgroundColor(
+      _primaryColor,
+      isDarkMode: _isDarkMode,
+    );
     _fontFamily = prefs.getString('fontFamily') ?? 'Roboto';
     _appName = prefs.getString('appName') ?? 'ServNex';
 
@@ -198,8 +215,8 @@ class ThemeService extends ChangeNotifier {
 
   void updateTheme({
     required Color primary,
-    required Color secondary,
-    required Color backgroundColor,
+    Color? secondary,
+    Color? backgroundColor,
     required bool isDarkMode,
     required String fontFamily,
     required String appName,
@@ -207,9 +224,9 @@ class ThemeService extends ChangeNotifier {
     String? databaseName,
   }) {
     _primaryColor = primary;
-    _secondaryColor = secondary;
-    _backgroundColor = backgroundColor;
     _isDarkMode = isDarkMode;
+    _secondaryColor = deriveSecondaryColor(primary);
+    _backgroundColor = deriveBackgroundColor(primary, isDarkMode: isDarkMode);
     _fontFamily = fontFamily;
     _appName = appName;
     if (databaseName != null) _databaseName = databaseName;
@@ -225,15 +242,14 @@ class ThemeService extends ChangeNotifier {
     if (data['primaryColor'] != null) {
       _primaryColor = Color(data['primaryColor']);
     }
-    if (data['secondaryColor'] != null) {
-      _secondaryColor = Color(data['secondaryColor']);
-    }
-    if (data['backgroundColor'] != null) {
-      _backgroundColor = Color(data['backgroundColor']);
-    }
     if (data['useDarkMode'] != null) {
       _isDarkMode = data['useDarkMode'];
     }
+    _secondaryColor = deriveSecondaryColor(_primaryColor);
+    _backgroundColor = deriveBackgroundColor(
+      _primaryColor,
+      isDarkMode: _isDarkMode,
+    );
     if (data['fontFamily'] != null) {
       _fontFamily = data['fontFamily'];
     }
@@ -253,9 +269,9 @@ class ThemeService extends ChangeNotifier {
 
   void resetToDefault() {
     _primaryColor = Colors.black;
-    _secondaryColor = Colors.grey;
-    _backgroundColor = Colors.white;
     _isDarkMode = false;
+    _secondaryColor = deriveSecondaryColor(_primaryColor);
+    _backgroundColor = deriveBackgroundColor(_primaryColor);
     _fontFamily = 'Roboto';
     _appName = 'ServNex';
     _databaseName = '';

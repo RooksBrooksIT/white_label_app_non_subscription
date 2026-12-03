@@ -617,10 +617,7 @@ class _admindashboardState extends State<admindashboard> {
   Widget build(BuildContext context) {
     primaryColor = ThemeService.instance.primaryColor;
     secondaryColor = ThemeService.instance.secondaryColor;
-    final backgroundColor = Color.alphaBlend(
-      primaryColor.withValues(alpha: 0.08),
-      const Color(0xFFFFF6F6),
-    );
+    final backgroundColor = ThemeService.instance.backgroundColor;
 
     // All 6 Main Domain Cards formatted as a 2-column box button grid (1 2 / 3 4 / 5 6)
     final allDomains = [
@@ -961,80 +958,6 @@ class _admindashboardState extends State<admindashboard> {
           ),
         ],
       ),
-      DomainModel(
-        id: 'contact_us',
-        title: 'Contact Us',
-        description: 'Get help and support',
-        icon: Icons.headset_mic_rounded,
-        backgroundColor: primaryColor.withValues(alpha: 0.1),
-        iconColor: primaryColor,
-        textColor: primaryColor,
-        badgeText: 'Support',
-        onTap: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (context) => const ContactUsScreen()),
-          );
-        },
-        items: [
-          DomainSubItem(
-            title: 'Contact & Support',
-            subtitle: 'Email, Call & WhatsApp help desk',
-            icon: Icons.support_agent_rounded,
-            iconColor: primaryColor,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ContactUsScreen(),
-                ),
-              );
-            },
-          ),
-          DomainSubItem(
-            title: 'Email Support',
-            subtitle: 'support@rookstechnologies.com',
-            icon: Icons.email_rounded,
-            iconColor: const Color(0xFF0284C7),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ContactUsScreen(),
-                ),
-              );
-            },
-          ),
-          DomainSubItem(
-            title: 'Call Support',
-            subtitle: '+91 73586 77670',
-            icon: Icons.phone_rounded,
-            iconColor: const Color(0xFF0D9488),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ContactUsScreen(),
-                ),
-              );
-            },
-          ),
-          DomainSubItem(
-            title: 'WhatsApp Support',
-            subtitle: '+91 73586 77670',
-            icon: Icons.chat_rounded,
-            iconColor: const Color(0xFF16A34A),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const ContactUsScreen(),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
     ];
 
     return PopScope(
@@ -1053,17 +976,22 @@ class _admindashboardState extends State<admindashboard> {
         backgroundColor: backgroundColor,
         drawerScrimColor: Colors.black.withValues(alpha: 0.5),
         drawer: _buildModernLeftDrawer(),
-        body: SafeArea(
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(),
-            slivers: [
-              // Header Area
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 10),
-                  child: _buildModernHeader(),
+        body: AnnotatedRegion<SystemUiOverlayStyle>(
+          value: primaryColor.computeLuminance() < 0.5
+              ? SystemUiOverlayStyle.light
+              : SystemUiOverlayStyle.dark,
+          child: SafeArea(
+            top: false,
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(),
+              slivers: [
+                // Header Area
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: _buildModernHeader(),
+                  ),
                 ),
-              ),
 
               // Main Domains Card Section (Matching Top Header Card)
               // Main Domains Section (Modern Squircle Grid Cards)
@@ -1126,6 +1054,7 @@ class _admindashboardState extends State<admindashboard> {
               const SliverToBoxAdapter(child: SizedBox(height: 20)),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -1367,16 +1296,21 @@ class _admindashboardState extends State<admindashboard> {
   // HEADER SECTION
   // ==========================================
   Widget _buildModernHeader() {
+    final topPadding = MediaQuery.of(context).padding.top;
     return Container(
       key: _headerTourKey,
-      padding: const EdgeInsets.all(20),
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(20, topPadding + 14, 20, 20),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [primaryColor, secondaryColor],
         ),
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: const BorderRadius.only(
+          bottomLeft: Radius.circular(28),
+          bottomRight: Radius.circular(28),
+        ),
         boxShadow: [
           BoxShadow(
             color: primaryColor.withValues(alpha: 0.25),
@@ -3302,7 +3236,7 @@ class _DomainDetailPageState extends State<DomainDetailPage> {
   Widget build(BuildContext context) {
     final domain = widget.domain;
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,

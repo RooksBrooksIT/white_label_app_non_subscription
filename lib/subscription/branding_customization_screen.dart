@@ -65,8 +65,9 @@ class _BrandingCustomizationScreenState
 
   // Branding State
   Color _primaryColor = Colors.deepPurple;
-  Color _secondaryColor = Colors.amber;
-  final Color _backgroundColor = Colors.white;
+  Color get _secondaryColor => ThemeService.deriveSecondaryColor(_primaryColor);
+  Color get _backgroundColor =>
+      ThemeService.deriveBackgroundColor(_primaryColor, isDarkMode: _useDarkMode);
   File? _logoFile;
   String? _existingLogoUrl;
   final bool _useDarkMode = false;
@@ -100,7 +101,6 @@ class _BrandingCustomizationScreenState
     super.initState();
     final theme = ThemeService.instance;
     _primaryColor = theme.primaryColor;
-    _secondaryColor = theme.secondaryColor;
     _selectedFont = theme.fontFamily;
     if (theme.appName.isNotEmpty) {
       _appNameController.text = theme.appName;
@@ -112,9 +112,7 @@ class _BrandingCustomizationScreenState
 
     _selectedThemeIndex = _presetThemes.length;
     for (int i = 0; i < _presetThemes.length; i++) {
-      if (_presetThemes[i]['primary']?.toARGB32() == _primaryColor.toARGB32() &&
-          _presetThemes[i]['secondary']?.toARGB32() ==
-              _secondaryColor.toARGB32()) {
+      if (_presetThemes[i]['primary']?.toARGB32() == _primaryColor.toARGB32()) {
         _selectedThemeIndex = i;
         break;
       }
@@ -149,9 +147,6 @@ class _BrandingCustomizationScreenState
             if (data['primaryColor'] != null) {
               _primaryColor = Color(data['primaryColor']);
             }
-            if (data['secondaryColor'] != null) {
-              _secondaryColor = Color(data['secondaryColor']);
-            }
             if (data['fontFamily'] != null) {
               _selectedFont = data['fontFamily'];
             }
@@ -167,9 +162,7 @@ class _BrandingCustomizationScreenState
             _selectedThemeIndex = _presetThemes.length;
             for (int i = 0; i < _presetThemes.length; i++) {
               if (_presetThemes[i]['primary']?.toARGB32() ==
-                      _primaryColor.toARGB32() &&
-                  _presetThemes[i]['secondary']?.toARGB32() ==
-                      _secondaryColor.toARGB32()) {
+                  _primaryColor.toARGB32()) {
                 _selectedThemeIndex = i;
                 break;
               }
@@ -234,26 +227,21 @@ class _BrandingCustomizationScreenState
     }
   }
 
-  void _showColorPicker(String type) {
-    Color currentColor = type == 'primary' ? _primaryColor : _secondaryColor;
+  void _showColorPicker() {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Text(
-          'Pick ${type[0].toUpperCase()}${type.substring(1)} Color',
-          style: const TextStyle(fontWeight: FontWeight.bold),
+        title: const Text(
+          'Pick Primary Color',
+          style: TextStyle(fontWeight: FontWeight.bold),
         ),
         content: SingleChildScrollView(
           child: ColorPicker(
-            pickerColor: currentColor,
+            pickerColor: _primaryColor,
             onColorChanged: (color) {
               setState(() {
-                if (type == 'primary') {
-                  _primaryColor = color;
-                } else {
-                  _secondaryColor = color;
-                }
+                _primaryColor = color;
                 _selectedThemeIndex = _presetThemes.length;
               });
             },
@@ -574,7 +562,7 @@ class _BrandingCustomizationScreenState
     final double horizontalPadding = isDesktop ? 40.0 : (isTablet ? 28.0 : 16.0);
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: _backgroundColor,
       appBar: _buildWorkspaceAppBar(isDesktop),
       body: SafeArea(
         child: FadeTransition(
@@ -1144,15 +1132,26 @@ class _BrandingCustomizationScreenState
                 child: _buildIndividualColorCard(
                   title: 'Primary Color',
                   color: _primaryColor,
-                  onTap: () => _showColorPicker('primary'),
+                  onTap: _showColorPicker,
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: _buildIndividualColorCard(
-                  title: 'Secondary Color',
+                  title: 'Secondary (Auto)',
                   color: _secondaryColor,
-                  onTap: () => _showColorPicker('secondary'),
+                  isAuto: true,
+                  onTap: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Secondary color is automatically generated as a lighter shade of your Primary Color.',
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -1178,14 +1177,13 @@ class _BrandingCustomizationScreenState
             itemBuilder: (context, index) {
               final isSelected = _selectedThemeIndex == index;
               final primary = _presetThemes[index]['primary']!;
-              final secondary = _presetThemes[index]['secondary']!;
+              final secondary = ThemeService.deriveSecondaryColor(primary);
 
               return InkWell(
                 onTap: () {
                   setState(() {
                     _selectedThemeIndex = index;
                     _primaryColor = primary;
-                    _secondaryColor = secondary;
                   });
                 },
                 borderRadius: BorderRadius.circular(14),
@@ -1254,7 +1252,7 @@ class _BrandingCustomizationScreenState
                   flex: 3,
                   child: Container(
                     height: 28,
-                    color: const Color(0xFFF8FAFC),
+                    color: _backgroundColor,
                     child: const Center(
                       child: Text('Surface', style: TextStyle(color: Color(0xFF0F172A), fontSize: 10, fontWeight: FontWeight.bold)),
                     ),
@@ -1272,6 +1270,7 @@ class _BrandingCustomizationScreenState
     required String title,
     required Color color,
     required VoidCallback onTap,
+    bool isAuto = false,
   }) {
     final hexCode = '#${color.toARGB32().toRadixString(16).substring(2).toUpperCase()}';
 
@@ -1313,7 +1312,11 @@ class _BrandingCustomizationScreenState
               ),
               IconButton(
                 onPressed: onTap,
-                icon: const Icon(Icons.color_lens_rounded, size: 20, color: Color(0xFF64748B)),
+                icon: Icon(
+                  isAuto ? Icons.auto_awesome_rounded : Icons.color_lens_rounded,
+                  size: 20,
+                  color: const Color(0xFF64748B),
+                ),
               ),
             ],
           ),
@@ -1327,6 +1330,21 @@ class _BrandingCustomizationScreenState
   // ==========================================
 
   Widget _buildTypographyCard() {
+    const availableFonts = [
+      'Inter',
+      'Roboto',
+      'Lato',
+      'Montserrat',
+      'Playfair Display',
+      'Merriweather',
+      'Oswald',
+      'Fira Code',
+      'Dancing Script',
+    ];
+    final dropdownValue = availableFonts.contains(_selectedFont)
+        ? _selectedFont
+        : 'Roboto';
+
     return _ModernWorkspaceCard(
       badgeIcon: Icons.font_download_rounded,
       badgeColor: const Color(0xFF00B894),
@@ -1349,20 +1367,11 @@ class _BrandingCustomizationScreenState
             ),
             const Spacer(),
             DropdownButton<String>(
-              value: _selectedFont,
+              value: dropdownValue,
               underline: const SizedBox(),
               icon: Icon(Icons.keyboard_arrow_down_rounded, color: _primaryColor),
               style: TextStyle(color: _primaryColor, fontWeight: FontWeight.bold, fontSize: 14),
-              items: [
-                'Roboto',
-                'Lato',
-                'Montserrat',
-                'Playfair Display',
-                'Merriweather',
-                'Oswald',
-                'Fira Code',
-                'Dancing Script',
-              ]
+              items: availableFonts
                   .map(
                     (f) => DropdownMenuItem(
                       value: f,

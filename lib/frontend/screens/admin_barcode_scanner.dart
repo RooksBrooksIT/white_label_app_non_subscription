@@ -178,7 +178,7 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       // ── AppBar (dashboard style) ───────────────
       appBar: AppBar(
         backgroundColor: Colors.white,

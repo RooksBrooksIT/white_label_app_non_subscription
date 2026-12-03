@@ -10,6 +10,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_deliverytickets_sc
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/models/reminder_model.dart';
+import 'package:subscription_rooks_app/services/reminder_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/reminders/create_edit_reminder_screen.dart';
 
 class CreateTickets extends StatefulWidget {
@@ -112,7 +113,13 @@ class _CreateTicketsState extends State<CreateTickets> {
   // Success step results
   String _createdTicketId = '';
   String _createdCustomerId = '';
+  String? _previewNextCustomerId;
   bool _configureReminderAfterCreate = false;
+  DateTime? _reminderDate;
+  TimeOfDay? _reminderTime;
+  String _reminderPriority = 'Medium';
+  final TextEditingController _reminderDaysBeforeController =
+      TextEditingController(text: '1');
   ReminderTicketContext? _createdTicketContext;
 
   @override
@@ -121,6 +128,7 @@ class _CreateTicketsState extends State<CreateTickets> {
     _fetchDeviceTypes();
     _fetchGlobalDeviceBrands();
     _fetchRegisteredStaff();
+    _fetchPreviewNextCustomerId();
 
     // Real-time synchronization: listen for admin changes to device configurations
     _devicesSubscription = FirestoreService.instance
@@ -174,11 +182,59 @@ class _CreateTicketsState extends State<CreateTickets> {
     _customDeviceBrandController.dispose();
     _helperReasonController.dispose();
     _visitNotesController.dispose();
+    _reminderDaysBeforeController.dispose();
     _mobileNumberFocusNode.dispose();
     super.dispose();
   }
 
   // --- ATOMIC FIRESTORE COUNTERS ---
+
+  Future<void> _fetchPreviewNextCustomerId() async {
+    try {
+      final snapshot = await FirestoreService.instance
+          .collection('counters')
+          .doc('customerId')
+          .get();
+      int lastId = 0;
+      if (snapshot.exists &&
+          snapshot.data() != null &&
+          snapshot.data()!['lastId'] != null) {
+        lastId = (snapshot.data()!['lastId'] as num).toInt();
+      } else {
+        final customersSnapshot = await FirestoreService.instance
+            .collection('customers')
+            .get();
+        final loginSnapshot = await FirestoreService.instance
+            .collection('CustomerLogindetails')
+            .get();
+        final RegExp cPattern = RegExp(r'^C(\d+)$');
+        int highest = 0;
+        for (var doc in customersSnapshot.docs) {
+          final id = doc.data()['id']?.toString() ?? '';
+          final match = cPattern.firstMatch(id);
+          if (match != null) {
+            final numVal = int.tryParse(match.group(1)!);
+            if (numVal != null && numVal > highest) highest = numVal;
+          }
+        }
+        for (var doc in loginSnapshot.docs) {
+          final id = doc.data()['id']?.toString() ?? '';
+          final match = cPattern.firstMatch(id);
+          if (match != null) {
+            final numVal = int.tryParse(match.group(1)!);
+            if (numVal != null && numVal > highest) highest = numVal;
+          }
+        }
+        lastId = highest;
+      }
+      final nextId = lastId + 1;
+      if (mounted) {
+        setState(() {
+          _previewNextCustomerId = 'C${nextId.toString().padLeft(4, '0')}';
+        });
+      }
+    } catch (_) {}
+  }
 
   Future<String> _generateNextCustomerId() async {
     final counterRef = FirestoreService.instance
@@ -729,6 +785,29 @@ class _CreateTicketsState extends State<CreateTickets> {
         };
       }
 
+      final int reminderDaysBefore =
+          int.tryParse(_reminderDaysBeforeController.text.trim()) ?? 0;
+      DateTime? reminderScheduledAt;
+      if (_configureReminderAfterCreate &&
+          _reminderDate != null &&
+          _reminderTime != null) {
+        reminderScheduledAt = DateTime(
+          _reminderDate!.year,
+          _reminderDate!.month,
+          _reminderDate!.day,
+          _reminderTime!.hour,
+          _reminderTime!.minute,
+        );
+        ticketData['reminderConfig'] = {
+          'enabled': true,
+          'reminderDate': DateFormat('yyyy-MM-dd').format(_reminderDate!),
+          'reminderTime': DateFormat('h:mm a').format(reminderScheduledAt),
+          'scheduledAt': Timestamp.fromDate(reminderScheduledAt),
+          'priority': _reminderPriority,
+          'notifyBeforeDays': reminderDaysBefore,
+        };
+      }
+
       // Save ticket to Admin_ticket_entry
       await FirestoreService.instance
           .collection('Admin_ticket_entry')
@@ -877,17 +956,76 @@ class _CreateTicketsState extends State<CreateTickets> {
         _createdTicketId = generatedTicketId;
         _createdCustomerId = customerIdToUse;
         _createdTicketContext = createdContext;
-        _currentStep = 4; // Success step
+        _currentStep = 5; // Success step
       });
 
-      if (_configureReminderAfterCreate && mounted) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) =>
-                CreateEditReminderScreen(ticketContext: createdContext),
-          ),
-        );
+      if (_configureReminderAfterCreate && reminderScheduledAt != null) {
+        try {
+          final now = DateTime.now();
+          final advanceAt = reminderScheduledAt.subtract(
+            Duration(days: reminderDaysBefore),
+          );
+          final schedules = <ReminderScheduleEntry>[];
+          if (reminderDaysBefore > 0 && advanceAt.isAfter(now)) {
+            schedules.add(
+              ReminderScheduleEntry(
+                scheduleId: 'sched_advance_${now.millisecondsSinceEpoch}',
+                scheduledAt: advanceAt,
+                label:
+                    '$reminderDaysBefore day(s) before • $_reminderPriority Priority',
+              ),
+            );
+          }
+          if (reminderScheduledAt.isAfter(now) || schedules.isEmpty) {
+            schedules.add(
+              ReminderScheduleEntry(
+                scheduleId: 'sched_due_${now.millisecondsSinceEpoch}',
+                scheduledAt: reminderScheduledAt,
+                label: 'Scheduled Reminder • $_reminderPriority Priority',
+              ),
+            );
+          }
+
+          await ReminderService.instance.saveReminder(
+            reminderTitle: '$jobType Ticket Reminder • $generatedTicketId',
+            customerType: createdContext.customerType,
+            customerId: createdContext.customerId,
+            customerName: createdContext.customerName,
+            customerPhone: createdContext.customerPhone,
+            customerEmail: createdContext.customerEmail,
+            mainCategory: 'service_renewal',
+            subcategory: 'Other Recurring Service',
+            itemName: '$actualDeviceBrand $actualDeviceType',
+            referenceId: generatedTicketId,
+            startDate: now,
+            dueDate: reminderScheduledAt,
+            categoryDetails: {
+              'priority': _reminderPriority,
+              'notifyBeforeDays': reminderDaysBefore,
+              'reminderTime': DateFormat('h:mm a').format(reminderScheduledAt),
+              'ticketId': generatedTicketId,
+              'source': 'ticket_creation',
+            },
+            reminderSchedules: schedules,
+            inAppChannel: true,
+            emailChannel: createdContext.customerEmail.isNotEmpty,
+            assignedStaffId: _selectedEngineerId ?? '',
+            assignedStaffName: assignedEngineerName,
+            notes:
+                'Auto-created for $jobType Ticket $generatedTicketId (Priority: $_reminderPriority, Notify $reminderDaysBefore day(s) before).',
+          );
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Ticket created, but reminder could not be scheduled: $e',
+                ),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        }
       }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -906,17 +1044,17 @@ class _CreateTicketsState extends State<CreateTickets> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: _currentStep == 0 || _currentStep >= 4,
+      canPop: _currentStep == 0 || _currentStep >= 5,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
-        if (_currentStep > 0 && _currentStep < 4) {
+        if (_currentStep > 0 && _currentStep < 5) {
           setState(() {
             _currentStep--;
           });
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           backgroundColor: Colors.white,
           elevation: 0.5,
@@ -926,7 +1064,7 @@ class _CreateTicketsState extends State<CreateTickets> {
               color: Color(0xFF0F172A),
             ),
             onPressed: () {
-              if (_currentStep > 0 && _currentStep < 4) {
+              if (_currentStep > 0 && _currentStep < 5) {
                 setState(() {
                   _currentStep--;
                 });
@@ -950,9 +1088,11 @@ class _CreateTicketsState extends State<CreateTickets> {
             maxWidth: 960,
             child: Column(
               children: [
-                const SizedBox(height: 12),
-                _buildStepProgressBar(),
-                const SizedBox(height: 12),
+                if (_currentStep < 5) ...[
+                  const SizedBox(height: 12),
+                  _buildStepProgressBar(),
+                  const SizedBox(height: 12),
+                ],
                 Expanded(
                   child: SingleChildScrollView(
                     physics: const BouncingScrollPhysics(),
@@ -972,77 +1112,149 @@ class _CreateTicketsState extends State<CreateTickets> {
 
   Widget _buildStepProgressBar() {
     final primaryColor = Theme.of(context).primaryColor;
-    final steps = ['Customer', 'Ticket Type', 'Details', 'Review', 'Done'];
+    final secondaryColor = Theme.of(context).colorScheme.secondary;
+    const totalSteps = 5;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(color: primaryColor.withValues(alpha: 0.12)),
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 8),
+          BoxShadow(
+            color: primaryColor.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
         ],
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: List.generate(steps.length, (index) {
-          final isActive = index == _currentStep;
-          final isCompleted = index < _currentStep;
-
-          return Flexible(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: isCompleted
-                        ? const Color(0xFF10B981)
-                        : isActive
-                        ? primaryColor
-                        : const Color(0xFFF1F5F9),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Center(
-                    child: isCompleted
-                        ? const Icon(
-                            Icons.check_rounded,
-                            color: Colors.white,
-                            size: 14,
-                          )
-                        : Text(
-                            '${index + 1}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: isActive
-                                  ? Colors.white
-                                  : const Color(0xFF64748B),
-                            ),
-                          ),
-                  ),
-                ),
-                if (isActive) ...[
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      steps[index],
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: primaryColor,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: _currentStep.toDouble()),
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeInOutCubic,
+        builder: (context, animatedStep, _) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: List.generate(totalSteps * 2 - 1, (i) {
+                  if (i.isOdd) {
+                    final stepBefore = i ~/ 2;
+                    final lineProgress = (animatedStep - stepBefore).clamp(0.0, 1.0);
+                    return Expanded(
+                      child: SizedBox(
+                        height: 4,
+                        child: Stack(
+                          children: [
+                            Container(color: const Color(0xFFE2E8F0)),
+                            if (lineProgress > 0)
+                              FractionallySizedBox(
+                                widthFactor: lineProgress,
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [primaryColor, secondaryColor],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                      overflow: TextOverflow.ellipsis,
+                    );
+                  }
+
+                  final index = i ~/ 2;
+                  final isActive = index == _currentStep;
+                  final isCompleted = index < _currentStep;
+                  final isReached = animatedStep >= index - 0.15;
+
+                  return AnimatedScale(
+                    scale: isActive ? 1.08 : 1.0,
+                    duration: const Duration(milliseconds: 280),
+                    curve: Curves.easeOutBack,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 280),
+                      curve: Curves.easeInOut,
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: isReached
+                            ? LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [primaryColor, secondaryColor],
+                              )
+                            : null,
+                        color: isReached ? null : const Color(0xFFF1F5F9),
+                        border: Border.all(
+                          color: isActive
+                              ? primaryColor.withValues(alpha: 0.28)
+                              : isCompleted
+                              ? primaryColor.withValues(alpha: 0.15)
+                              : const Color(0xFFE2E8F0),
+                          width: isActive ? 3 : 1.5,
+                        ),
+                        boxShadow: isActive
+                            ? [
+                                BoxShadow(
+                                  color: primaryColor.withValues(alpha: 0.25),
+                                  blurRadius: 8,
+                                  spreadRadius: 1,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Center(
+                        child: Text(
+                          '${index + 1}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: isReached
+                                ? Colors.white
+                                : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ],
-              ],
-            ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: List.generate(totalSteps, (index) {
+                  final isActive = index == _currentStep;
+                  final isCompleted = index < _currentStep;
+                  return SizedBox(
+                    width: 38,
+                    child: AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 250),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
+                        color: isActive
+                            ? primaryColor
+                            : isCompleted
+                            ? primaryColor.withValues(alpha: 0.75)
+                            : const Color(0xFF94A3B8),
+                      ),
+                      child: Text(
+                        'Step ${index + 1}',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ],
           );
-        }),
+        },
       ),
     );
   }
@@ -1060,6 +1272,8 @@ class _CreateTicketsState extends State<CreateTickets> {
       case 3:
         return _buildStep3ReviewTicket();
       case 4:
+        return _buildStep4ReviewSummary();
+      case 5:
         return _buildStep4SuccessScreen();
       default:
         return _buildStep0CustomerSelection();
@@ -1557,6 +1771,7 @@ class _CreateTicketsState extends State<CreateTickets> {
 
   Widget _buildStep1TicketTypeSelection() {
     final primaryColor = Theme.of(context).primaryColor;
+    final secondaryColor = Theme.of(context).colorScheme.secondary;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1572,56 +1787,63 @@ class _CreateTicketsState extends State<CreateTickets> {
         ),
         const SizedBox(height: 4),
         const Text(
-          'What type of ticket do you want to create?',
+          'Choose how you want to handle this request',
           style: TextStyle(
             fontSize: 14,
             color: Color(0xFF64748B),
             fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
 
-        Row(
-          children: [
-            Expanded(
-              child: _buildTypeCard(
-                type: 'Service',
-                title: 'Service Ticket',
-                subtitle: 'For service, repair, and diagnostic requests',
-                icon: Icons.build_circle_rounded,
-                accentColor: primaryColor,
-                isSelected: jobType == 'Service',
-                onTap: () {
-                  setState(() {
-                    jobType = 'Service';
-                  });
-                },
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: _buildTypeCard(
-                type: 'Delivery',
-                title: 'Delivery Ticket',
-                subtitle: 'For delivery, dispatch, and item pickup requests',
-                icon: Icons.local_shipping_rounded,
-                accentColor: const Color(0xFF10B981),
-                isSelected: jobType == 'Delivery',
-                onTap: () {
-                  setState(() {
-                    jobType = 'Delivery';
-                  });
-                },
-              ),
-            ),
-          ],
+        _buildTypeCard(
+          type: 'Service',
+          title: 'Service Ticket',
+          subtitle: 'Repair, maintenance, diagnostics, and on-site service',
+          icon: Icons.build_rounded,
+          primaryColor: primaryColor,
+          secondaryColor: secondaryColor,
+          isSelected: jobType == 'Service',
+          onTap: () {
+            setState(() {
+              jobType = 'Service';
+            });
+          },
+        ),
+        const SizedBox(height: 14),
+        _buildTypeCard(
+          type: 'Delivery',
+          title: 'Delivery Ticket',
+          subtitle: 'Dispatch, item delivery, and customer pickup requests',
+          icon: Icons.local_shipping_rounded,
+          primaryColor: primaryColor,
+          secondaryColor: secondaryColor,
+          isSelected: jobType == 'Delivery',
+          onTap: () {
+            setState(() {
+              jobType = 'Delivery';
+            });
+          },
         ),
 
-        const SizedBox(height: 32),
+        const SizedBox(height: 28),
 
-        SizedBox(
+        Container(
           width: double.infinity,
-          child: ElevatedButton.icon(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [primaryColor, secondaryColor],
+            ),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: primaryColor.withValues(alpha: 0.25),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: ElevatedButton(
             onPressed: () {
               // Refresh dynamic device types and brands to reflect any recent admin configuration changes
               _fetchDeviceTypes();
@@ -1635,25 +1857,32 @@ class _CreateTicketsState extends State<CreateTickets> {
               });
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
+              backgroundColor: Colors.transparent,
+              shadowColor: Colors.transparent,
               padding: const EdgeInsets.symmetric(vertical: 16),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
               ),
               elevation: 0,
             ),
-            icon: const Icon(
-              Icons.arrow_forward_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            label: const Text(
-              'Continue to Ticket Details →',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: Colors.white,
-              ),
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  'Continue to Ticket Details',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(width: 8),
+                Icon(
+                  Icons.arrow_forward_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ],
             ),
           ),
         ),
@@ -1666,7 +1895,8 @@ class _CreateTicketsState extends State<CreateTickets> {
     required String title,
     required String subtitle,
     required IconData icon,
-    required Color accentColor,
+    required Color primaryColor,
+    required Color secondaryColor,
     required bool isSelected,
     required VoidCallback onTap,
   }) {
@@ -1674,77 +1904,104 @@ class _CreateTicketsState extends State<CreateTickets> {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        height: 180,
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: isSelected
-              ? accentColor.withValues(alpha: 0.08)
+              ? Color.alphaBlend(
+                  primaryColor.withValues(alpha: 0.05),
+                  Colors.white,
+                )
               : Colors.white,
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: isSelected ? accentColor : const Color(0xFFE2E8F0),
-            width: isSelected ? 2.5 : 1,
+            color: isSelected ? primaryColor : const Color(0xFFE2E8F0),
+            width: isSelected ? 2 : 1,
           ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: accentColor.withValues(alpha: 0.2),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
+          boxShadow: [
+            BoxShadow(
+              color: isSelected
+                  ? primaryColor.withValues(alpha: 0.14)
+                  : Colors.black.withValues(alpha: 0.03),
+              blurRadius: isSelected ? 16 : 8,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              width: 54,
+              height: 54,
+              decoration: BoxDecoration(
+                gradient: isSelected
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [primaryColor, secondaryColor],
+                      )
+                    : null,
+                color: isSelected
+                    ? null
+                    : primaryColor.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(
+                icon,
+                color: isSelected ? Colors.white : primaryColor,
+                size: 26,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: isSelected
+                          ? primaryColor
+                          : const Color(0xFF0F172A),
+                    ),
                   ),
-                ]
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.02),
-                    blurRadius: 8,
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
+                      height: 1.35,
+                    ),
                   ),
                 ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: accentColor.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(icon, color: accentColor, size: 28),
-                ),
-                if (isSelected)
-                  Icon(
-                    Icons.check_circle_rounded,
-                    color: accentColor,
-                    size: 24,
-                  ),
-              ],
+              ),
             ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                  ),
+            const SizedBox(width: 12),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isSelected ? primaryColor : Colors.transparent,
+                border: Border.all(
+                  color: isSelected
+                      ? primaryColor
+                      : const Color(0xFFCBD5E1),
+                  width: 2,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF64748B),
-                    fontWeight: FontWeight.w500,
-                    height: 1.3,
-                  ),
-                ),
-              ],
+              ),
+              child: isSelected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 15,
+                    )
+                  : null,
             ),
           ],
         ),
@@ -2009,7 +2266,7 @@ class _CreateTicketsState extends State<CreateTickets> {
                 size: 20,
               ),
               label: const Text(
-                'Review Ticket Details →',
+                'Assign & Continue →',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
@@ -2023,36 +2280,16 @@ class _CreateTicketsState extends State<CreateTickets> {
     );
   }
 
-  // --- STEP 3: REVIEW TICKET ---
+  // --- STEP 4: ASSIGN TECHNICIAN, HELPER & REMINDER ---
 
   Widget _buildStep3ReviewTicket() {
     final primaryColor = Theme.of(context).primaryColor;
-    final custName = _customerNameController.text.isNotEmpty
-        ? _customerNameController.text
-        : (_selectedCustomer?['customerName'] ?? 'Customer');
-    final custMobile = _mobileNumberController.text.isNotEmpty
-        ? _mobileNumberController.text
-        : (_selectedCustomer?['mobileNumber'] ?? '');
-    final custId = _customerIdController.text.isNotEmpty
-        ? _customerIdController.text
-        : (_selectedCustomer?['id'] ?? '');
-
-    final displayDeviceType = deviceType == 'Others'
-        ? (_customDeviceTypeController.text.trim().isNotEmpty
-              ? _customDeviceTypeController.text.trim()
-              : 'Others')
-        : deviceType;
-    final displayDeviceBrand = deviceBrand == 'Others'
-        ? (_customDeviceBrandController.text.trim().isNotEmpty
-              ? _customDeviceBrandController.text.trim()
-              : 'Others')
-        : deviceBrand;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Review Ticket Details',
+          'Assign & Reminder',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w900,
@@ -2062,7 +2299,7 @@ class _CreateTicketsState extends State<CreateTickets> {
         ),
         const SizedBox(height: 4),
         const Text(
-          'Verify all specifications before final creation',
+          'Assign technician, helper, and configure reminder',
           style: TextStyle(
             fontSize: 14,
             color: Color(0xFF64748B),
@@ -2071,67 +2308,9 @@ class _CreateTicketsState extends State<CreateTickets> {
         ),
         const SizedBox(height: 20),
 
-        // Summary Card 1: Customer
+        // 1. Assign Technician
         _buildReviewCard(
-          title: 'Customer Information',
-          icon: Icons.person_rounded,
-          children: [
-            _buildReviewRow(
-              'Customer ID',
-              custId.isNotEmpty
-                  ? custId
-                  : (_customerType == 'new'
-                        ? 'Auto-generated on creation'
-                        : 'N/A'),
-              isHighlight: true,
-            ),
-            const Divider(color: Color(0xFFF1F5F9), height: 16),
-            _buildReviewRow('Customer Name', custName),
-            const Divider(color: Color(0xFFF1F5F9), height: 16),
-            _buildReviewRow('Mobile Number', custMobile),
-          ],
-        ),
-
-        const SizedBox(height: 14),
-
-        // Summary Card 2: Ticket Type & Specifications
-        _buildReviewCard(
-          title: 'Ticket Specifications',
-          icon: jobType == 'Service'
-              ? Icons.build_circle_rounded
-              : Icons.local_shipping_rounded,
-          children: [
-            _buildReviewRow('Ticket Type', jobType, isHighlight: true),
-            const Divider(color: Color(0xFFF1F5F9), height: 16),
-            _buildReviewRow('Device Type', displayDeviceType),
-            const Divider(color: Color(0xFFF1F5F9), height: 16),
-            _buildReviewRow('Device Brand', displayDeviceBrand),
-            if (jobType == 'Service') ...[
-              const Divider(color: Color(0xFFF1F5F9), height: 16),
-              _buildReviewRow('Condition', deviceCondition),
-              if (_messageController.text.isNotEmpty) ...[
-                const Divider(color: Color(0xFFF1F5F9), height: 16),
-                _buildReviewRow('Issue Details', _messageController.text),
-              ],
-            ],
-            if (jobType == 'Delivery' &&
-                _descriptionController.text.isNotEmpty) ...[
-              const Divider(color: Color(0xFFF1F5F9), height: 16),
-              _buildReviewRow(
-                'Delivery Instructions',
-                _descriptionController.text,
-              ),
-            ],
-            const Divider(color: Color(0xFFF1F5F9), height: 16),
-            _buildReviewRow('Service Address', _addressController.text),
-          ],
-        ),
-
-        const SizedBox(height: 14),
-
-        // Summary Card 3: Engineer and Helper Assignment
-        _buildReviewCard(
-          title: 'Assign Technician & Helper',
+          title: '1. Assign Technician',
           icon: Icons.engineering_rounded,
           children: [
             // Primary Engineer Assignment Section
@@ -2244,8 +2423,16 @@ class _CreateTicketsState extends State<CreateTickets> {
               ],
             ),
 
-            const Divider(color: Color(0xFFF1F5F9), height: 24),
+          ],
+        ),
 
+        const SizedBox(height: 14),
+
+        // 2. Assign Helper
+        _buildReviewCard(
+          title: '2. Assign Helper',
+          icon: Icons.group_rounded,
+          children: [
             // Helper Assignment Section
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2419,281 +2606,766 @@ class _CreateTicketsState extends State<CreateTickets> {
               ),
             ],
 
-            const Divider(color: Color(0xFFF1F5F9), height: 24),
-
-            // Visit Scheduling Section
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.calendar_month_rounded,
-                      size: 16,
-                      color: primaryColor,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Expected Service Visit Schedule',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final now = DateTime.now();
-                          final picked = await showDatePicker(
-                            context: context,
-                            initialDate: _expectedVisitDate ?? now,
-                            firstDate: DateTime(now.year, now.month, now.day),
-                            lastDate: now.add(const Duration(days: 365)),
-                          );
-                          if (picked != null) {
-                            setState(() => _expectedVisitDate = picked);
-                          }
-                        },
-                        borderRadius: BorderRadius.circular(14),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: _expectedVisitDate != null
-                                  ? primaryColor
-                                  : const Color(0xFFE2E8F0),
-                              width: _expectedVisitDate != null ? 1.5 : 1,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.calendar_today_rounded,
-                                size: 16,
-                                color: primaryColor,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _expectedVisitDate != null
-                                      ? DateFormat(
-                                          'dd MMM yyyy',
-                                        ).format(_expectedVisitDate!)
-                                      : 'Visit Date',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: _expectedVisitDate != null
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: _expectedVisitDate != null
-                                        ? const Color(0xFF0F172A)
-                                        : const Color(0xFF94A3B8),
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: InkWell(
-                        onTap: () async {
-                          final picked = await showTimePicker(
-                            context: context,
-                            initialTime:
-                                _expectedVisitTime ??
-                                const TimeOfDay(hour: 10, minute: 30),
-                          );
-                          if (picked != null) {
-                            setState(() => _expectedVisitTime = picked);
-                          }
-                        },
-                        borderRadius: BorderRadius.circular(14),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: _expectedVisitTime != null
-                                  ? primaryColor
-                                  : const Color(0xFFE2E8F0),
-                              width: _expectedVisitTime != null ? 1.5 : 1,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 16,
-                                color: primaryColor,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _expectedVisitTime != null
-                                      ? _expectedVisitTime!.format(context)
-                                      : 'Visit Time',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: _expectedVisitTime != null
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: _expectedVisitTime != null
-                                        ? const Color(0xFF0F172A)
-                                        : const Color(0xFF94A3B8),
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _visitNotesController,
-                  decoration: InputDecoration(
-                    labelText: 'Visit Notes / Instructions (Optional)',
-                    hintText: 'e.g. Customer requested morning service.',
-                    labelStyle: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF64748B),
-                    ),
-                    hintStyle: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF94A3B8),
-                    ),
-                    filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: primaryColor, width: 2),
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ],
         ),
 
-        const SizedBox(height: 20),
+        const SizedBox(height: 14),
 
+        // 3. Reminder
         Container(
           decoration: BoxDecoration(
-            color: const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(16),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: _configureReminderAfterCreate
-                  ? const Color(0xFF1D4ED8)
+                  ? primaryColor.withValues(alpha: 0.45)
                   : const Color(0xFFE2E8F0),
+              width: _configureReminderAfterCreate ? 1.5 : 1,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
           ),
-          child: SwitchListTile.adaptive(
-            value: _configureReminderAfterCreate,
-            onChanged: (val) =>
-                setState(() => _configureReminderAfterCreate = val),
-            activeThumbColor: const Color(0xFF1D4ED8),
-            secondary: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEFF6FF),
-                borderRadius: BorderRadius.circular(10),
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                onTap: () {
+                  setState(() {
+                    _configureReminderAfterCreate =
+                        !_configureReminderAfterCreate;
+                    if (_configureReminderAfterCreate) {
+                      _reminderDate ??= DateTime.now().add(
+                        const Duration(days: 7),
+                      );
+                      _reminderTime ??= const TimeOfDay(hour: 10, minute: 0);
+                    }
+                  });
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.notifications_active_rounded,
+                      size: 18,
+                      color: primaryColor,
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        '3. Reminder',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                    ),
+                    Switch.adaptive(
+                      value: _configureReminderAfterCreate,
+                      activeThumbColor: primaryColor,
+                      activeTrackColor: primaryColor.withValues(alpha: 0.45),
+                      onChanged: (val) {
+                        setState(() {
+                          _configureReminderAfterCreate = val;
+                          if (val) {
+                            _reminderDate ??= DateTime.now().add(
+                              const Duration(days: 7),
+                            );
+                            _reminderTime ??= const TimeOfDay(
+                              hour: 10,
+                              minute: 0,
+                            );
+                          }
+                        });
+                      },
+                    ),
+                  ],
+                ),
               ),
-              child: const Icon(
-                Icons.notifications_active_outlined,
-                color: Color(0xFF1D4ED8),
-                size: 20,
+              if (_configureReminderAfterCreate) ...[
+                const SizedBox(height: 12),
+                const Divider(color: Color(0xFFF1F5F9), height: 1),
+                const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Reminder Date *',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        InkWell(
+                          onTap: () async {
+                            final now = DateTime.now();
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: _reminderDate ?? now,
+                              firstDate: DateTime(now.year, now.month, now.day),
+                              lastDate: now.add(const Duration(days: 1825)),
+                            );
+                            if (picked != null) {
+                              setState(() => _reminderDate = picked);
+                            }
+                          },
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 13,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: _reminderDate != null
+                                    ? primaryColor
+                                    : const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.calendar_today_rounded,
+                                  size: 16,
+                                  color: primaryColor,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _reminderDate != null
+                                        ? DateFormat(
+                                            'dd MMM yyyy',
+                                          ).format(_reminderDate!)
+                                        : 'Select Date',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: _reminderDate != null
+                                          ? const Color(0xFF0F172A)
+                                          : const Color(0xFF94A3B8),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Reminder Time *',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        InkWell(
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                              context: context,
+                              initialTime:
+                                  _reminderTime ??
+                                  const TimeOfDay(hour: 10, minute: 0),
+                            );
+                            if (picked != null) {
+                              setState(() => _reminderTime = picked);
+                            }
+                          },
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 13,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: _reminderTime != null
+                                    ? primaryColor
+                                    : const Color(0xFFE2E8F0),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 16,
+                                  color: primaryColor,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _reminderTime != null
+                                        ? _reminderTime!.format(context)
+                                        : 'Select Time',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: _reminderTime != null
+                                          ? const Color(0xFF0F172A)
+                                          : const Color(0xFF94A3B8),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ),
-            title: const Text(
-              'Configure Reminder (Optional)',
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-                color: Color(0xFF0F172A),
+              const SizedBox(height: 16),
+              const Text(
+                'Priority',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F172A),
+                ),
               ),
-            ),
-            subtitle: const Text(
-              'Open reminder setup after creating this ticket to schedule warranty, renewal, or maintenance alerts.',
-              style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-            ),
+              const SizedBox(height: 8),
+              Row(
+                children: ['High', 'Medium', 'Low'].map((level) {
+                  final isSelected = _reminderPriority == level;
+                  final Color badgeColor = level == 'High'
+                      ? const Color(0xFFDC2626)
+                      : level == 'Medium'
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF16A34A);
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        right: level == 'Low' ? 0 : 8,
+                      ),
+                      child: InkWell(
+                        onTap: () => setState(() => _reminderPriority = level),
+                        borderRadius: BorderRadius.circular(12),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? badgeColor.withValues(alpha: 0.1)
+                                : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? badgeColor
+                                  : const Color(0xFFE2E8F0),
+                              width: isSelected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: badgeColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                level,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                  color: isSelected
+                                      ? badgeColor
+                                      : const Color(0xFF475569),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Reminder Notification Before (Days)',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F172A),
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _reminderDaysBeforeController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  signed: false,
+                  decimal: false,
+                ),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F172A),
+                ),
+                decoration: InputDecoration(
+                  hintText: 'e.g. 1',
+                  hintStyle: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF94A3B8),
+                    fontWeight: FontWeight.w500,
+                  ),
+                  suffixText: 'days before',
+                  suffixStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF64748B),
+                  ),
+                  prefixIcon: Icon(
+                    Icons.notifications_paused_rounded,
+                    color: primaryColor,
+                    size: 20,
+                  ),
+                  suffixIcon: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Decrease days',
+                        icon: Icon(
+                          Icons.remove_circle_outline_rounded,
+                          color: primaryColor,
+                          size: 20,
+                        ),
+                        onPressed: () {
+                          final current =
+                              int.tryParse(
+                                _reminderDaysBeforeController.text.trim(),
+                              ) ??
+                              0;
+                          final next = current > 0 ? current - 1 : 0;
+                          setState(() {
+                            _reminderDaysBeforeController.text = '$next';
+                          });
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Increase days',
+                        icon: Icon(
+                          Icons.add_circle_outline_rounded,
+                          color: primaryColor,
+                          size: 20,
+                        ),
+                        onPressed: () {
+                          final current =
+                              int.tryParse(
+                                _reminderDaysBeforeController.text.trim(),
+                              ) ??
+                              0;
+                          setState(() {
+                            _reminderDaysBeforeController.text =
+                                '${current + 1}';
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: primaryColor, width: 2),
+                  ),
+                ),
+              ),
+            ],
+          ],
           ),
         ),
 
+        const SizedBox(height: 24),
+
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _isSubmitting
+                    ? null
+                    : () {
+                        setState(() {
+                          _currentStep = 2;
+                        });
+                      },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: primaryColor,
+                  side: BorderSide(
+                    color: primaryColor.withValues(alpha: 0.4),
+                    width: 1.5,
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text(
+                  'Back',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  if (_configureReminderAfterCreate) {
+                    if (_reminderDate == null || _reminderTime == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Please select both Reminder Date and Reminder Time.',
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                      return;
+                    }
+                    final days = int.tryParse(
+                      _reminderDaysBeforeController.text.trim(),
+                    );
+                    if (days == null || days < 0) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Please enter a valid number of days before reminder.',
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                      return;
+                    }
+                  }
+                  if (_customerType == 'new') {
+                    _fetchPreviewNextCustomerId();
+                  }
+                  setState(() {
+                    _currentStep = 4;
+                  });
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 0,
+                ),
+                icon: const Icon(
+                  Icons.fact_check_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                label: const Text(
+                  'Review Ticket →',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // --- STEP 5: REVIEW TICKET ---
+
+  Widget _buildStep4ReviewSummary() {
+    final primaryColor = Theme.of(context).primaryColor;
+    final custName = _customerNameController.text.isNotEmpty
+        ? _customerNameController.text
+        : (_selectedCustomer?['customerName'] ?? 'Customer');
+    final custMobile = _mobileNumberController.text.isNotEmpty
+        ? _mobileNumberController.text
+        : (_selectedCustomer?['mobileNumber'] ?? '');
+    final custId = _customerIdController.text.isNotEmpty
+        ? _customerIdController.text
+        : (_selectedCustomer?['id'] ?? '');
+
+    final displayDeviceType = deviceType == 'Others'
+        ? (_customDeviceTypeController.text.trim().isNotEmpty
+              ? _customDeviceTypeController.text.trim()
+              : 'Others')
+        : deviceType;
+    final displayDeviceBrand = deviceBrand == 'Others'
+        ? (_customDeviceBrandController.text.trim().isNotEmpty
+              ? _customDeviceBrandController.text.trim()
+              : 'Others')
+        : deviceBrand;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Review Ticket',
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w900,
+            color: Color(0xFF0F172A),
+            letterSpacing: -0.4,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Verify all details before creating the ticket',
+          style: TextStyle(
+            fontSize: 14,
+            color: Color(0xFF64748B),
+            fontWeight: FontWeight.w500,
+          ),
+        ),
         const SizedBox(height: 20),
 
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            onPressed: _isSubmitting ? null : _handleFinalTicketCreation,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: jobType == 'Service'
-                  ? primaryColor
-                  : const Color(0xFF10B981),
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              elevation: 0,
+        _buildReviewCard(
+          title: 'Customer Information',
+          icon: Icons.person_rounded,
+          children: [
+            _buildReviewRow(
+              'Customer ID',
+              custId.isNotEmpty
+                  ? custId
+                  : (_customerType == 'new'
+                        ? (_previewNextCustomerId ?? 'Loading...')
+                        : 'N/A'),
+              isHighlight: true,
             ),
-            icon: _isSubmitting
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      color: Colors.white,
-                      strokeWidth: 2,
-                    ),
-                  )
-                : Icon(
-                    jobType == 'Service'
-                        ? Icons.check_circle_rounded
-                        : Icons.local_shipping_rounded,
-                    color: Colors.white,
-                    size: 20,
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow('Customer Name', custName),
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow('Mobile Number', custMobile),
+          ],
+        ),
+
+        const SizedBox(height: 14),
+
+        _buildReviewCard(
+          title: 'Ticket Specifications',
+          icon: jobType == 'Service'
+              ? Icons.build_circle_rounded
+              : Icons.local_shipping_rounded,
+          children: [
+            _buildReviewRow('Ticket Type', jobType, isHighlight: true),
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow('Device Type', displayDeviceType),
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow('Device Brand', displayDeviceBrand),
+            if (jobType == 'Service') ...[
+              const Divider(color: Color(0xFFF1F5F9), height: 16),
+              _buildReviewRow('Condition', deviceCondition),
+              if (_messageController.text.isNotEmpty) ...[
+                const Divider(color: Color(0xFFF1F5F9), height: 16),
+                _buildReviewRow('Issue Details', _messageController.text),
+              ],
+            ],
+            if (jobType == 'Delivery' &&
+                _descriptionController.text.isNotEmpty) ...[
+              const Divider(color: Color(0xFFF1F5F9), height: 16),
+              _buildReviewRow(
+                'Delivery Instructions',
+                _descriptionController.text,
+              ),
+            ],
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow('Service Address', _addressController.text),
+          ],
+        ),
+
+        const SizedBox(height: 14),
+
+        _buildReviewCard(
+          title: 'Assignment & Reminder',
+          icon: Icons.engineering_rounded,
+          children: [
+            _buildReviewRow(
+              'Technician',
+              _selectedEngineer != null && _selectedEngineer!.isNotEmpty
+                  ? _selectedEngineer!
+                  : 'Unassigned',
+              isHighlight:
+                  _selectedEngineer != null && _selectedEngineer!.isNotEmpty,
+            ),
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow(
+              'Helper',
+              _selectedHelper != null && _selectedHelper!.isNotEmpty
+                  ? _selectedHelper!
+                  : 'None',
+            ),
+            if (_selectedHelper != null &&
+                _selectedHelper!.isNotEmpty &&
+                _helperReasonController.text.trim().isNotEmpty) ...[
+              const Divider(color: Color(0xFFF1F5F9), height: 16),
+              _buildReviewRow(
+                'Helper Note',
+                _helperReasonController.text.trim(),
+              ),
+            ],
+            const Divider(color: Color(0xFFF1F5F9), height: 16),
+            _buildReviewRow(
+              'Reminder Setup',
+              _configureReminderAfterCreate ? 'Enabled' : 'Disabled',
+              isHighlight: _configureReminderAfterCreate,
+            ),
+            if (_configureReminderAfterCreate) ...[
+              if (_reminderDate != null) ...[
+                const Divider(color: Color(0xFFF1F5F9), height: 16),
+                _buildReviewRow(
+                  'Reminder Date',
+                  DateFormat('dd MMM yyyy').format(_reminderDate!),
+                ),
+              ],
+              if (_reminderTime != null) ...[
+                const Divider(color: Color(0xFFF1F5F9), height: 16),
+                _buildReviewRow(
+                  'Reminder Time',
+                  _reminderTime!.format(context),
+                ),
+              ],
+              const Divider(color: Color(0xFFF1F5F9), height: 16),
+              _buildReviewRow(
+                'Priority',
+                _reminderPriority,
+                isHighlight: true,
+              ),
+              const Divider(color: Color(0xFFF1F5F9), height: 16),
+              _buildReviewRow(
+                'Notify Before',
+                '${int.tryParse(_reminderDaysBeforeController.text.trim()) ?? 0} day(s) before',
+              ),
+            ],
+          ],
+        ),
+
+        const SizedBox(height: 24),
+
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _isSubmitting
+                    ? null
+                    : () {
+                        setState(() {
+                          _currentStep = 3;
+                        });
+                      },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: primaryColor,
+                  side: BorderSide(
+                    color: primaryColor.withValues(alpha: 0.4),
+                    width: 1.5,
                   ),
-            label: Text(
-              _isSubmitting ? 'Generating Ticket...' : 'Create $jobType Ticket',
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text(
+                  'Back',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
             ),
-          ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: ElevatedButton.icon(
+                onPressed: _isSubmitting ? null : _handleFinalTicketCreation,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  elevation: 0,
+                ),
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : Icon(
+                        jobType == 'Service'
+                            ? Icons.check_circle_rounded
+                            : Icons.local_shipping_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                label: Text(
+                  _isSubmitting
+                      ? 'Generating Ticket...'
+                      : 'Create $jobType Ticket',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -2993,45 +3665,6 @@ class _CreateTicketsState extends State<CreateTickets> {
             ),
 
             const SizedBox(height: 24),
-
-            if (_createdTicketContext != null) ...[
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => CreateEditReminderScreen(
-                          ticketContext: _createdTicketContext,
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(
-                    Icons.notifications_active_outlined,
-                    size: 18,
-                  ),
-                  label: const Text(
-                    'Configure Reminder (Optional)',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
-                    ),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFF1D4ED8),
-                    side: const BorderSide(color: Color(0xFF93C5FD)),
-                    backgroundColor: const Color(0xFFEFF6FF),
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
 
             Row(
               children: [

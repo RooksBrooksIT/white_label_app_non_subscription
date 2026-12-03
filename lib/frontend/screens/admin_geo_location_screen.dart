@@ -762,7 +762,7 @@ class _AdminGeoLocationScreenState extends State<AdminGeoLocationScreen> {
     // Full screen Customer Location view without background map
     if (isCustomerLocationMode) {
       return Scaffold(
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           automaticallyImplyLeading: true,
           title: const Text(
@@ -789,7 +789,7 @@ class _AdminGeoLocationScreenState extends State<AdminGeoLocationScreen> {
     }
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0.5,

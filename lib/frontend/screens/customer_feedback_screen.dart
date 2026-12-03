@@ -369,7 +369,7 @@ class _CustomerFeedbackScreenState extends State<CustomerFeedbackScreen> {
     final primaryColor = ThemeService.instance.primaryColor;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: Text(
           'Service Feedback & Rating',

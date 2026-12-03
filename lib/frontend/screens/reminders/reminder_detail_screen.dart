@@ -137,7 +137,7 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
         if (snapshot.connectionState == ConnectionState.waiting &&
             snapshot.data == null) {
           return Scaffold(
-            backgroundColor: const Color(0xFFF8FAFC),
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             appBar: AppBar(title: const Text('Reminder Details')),
             body: Center(
               child: CircularProgressIndicator(color: primaryColor),
@@ -148,7 +148,7 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
         final reminder = snapshot.data;
         if (reminder == null) {
           return Scaffold(
-            backgroundColor: const Color(0xFFF8FAFC),
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             appBar: AppBar(title: const Text('Reminder Details')),
             body: const Center(child: Text('Reminder not found.')),
           );
@@ -158,7 +158,7 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
         final catMeta = reminder.categoryMeta;
 
         return Scaffold(
-          backgroundColor: const Color(0xFFF8FAFC),
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: AppBar(
             backgroundColor: Colors.white,
             elevation: 0.5,
