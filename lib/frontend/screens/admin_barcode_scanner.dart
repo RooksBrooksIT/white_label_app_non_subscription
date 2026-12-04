@@ -30,9 +30,17 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
   final TextEditingController _serialNumberController = TextEditingController();
   final TextEditingController _modelNumberController = TextEditingController();
   final TextEditingController _customerNameController = TextEditingController();
-  final TextEditingController _customerIdController = TextEditingController();
   final TextEditingController _customerPhoneController =
       TextEditingController();
+  final FocusNode _customerNameFocusNode = FocusNode();
+
+  String _selectedCustomerId = '';
+  _BarcodeCustomerOption? _selectedCustomerOption;
+  final List<_BarcodeCustomerOption> _allCustomers = [];
+  List<_BarcodeCustomerOption> _filteredCustomers = [];
+  bool _customersLoaded = false;
+  bool _loadingCustomers = false;
+  bool _showCustomerSuggestions = false;
 
   DateTime? _warrantyStartDate;
   DateTime? _warrantyEndDate;
@@ -44,6 +52,11 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
     _initializeDates();
     _scannerController = MobileScannerController();
     _initializeFirestore();
+    _customerNameFocusNode.addListener(() {
+      if (_customerNameFocusNode.hasFocus) {
+        _loadCustomerSuggestions();
+      }
+    });
   }
 
   void _initializeFirestore() {
@@ -62,9 +75,166 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
     _serialNumberController.dispose();
     _modelNumberController.dispose();
     _customerNameController.dispose();
-    _customerIdController.dispose();
     _customerPhoneController.dispose();
+    _customerNameFocusNode.dispose();
     super.dispose();
+  }
+
+  String _cleanValue(dynamic v) {
+    if (v == null) return '';
+    final s = v.toString().trim();
+    if (s.isEmpty ||
+        s.toLowerCase() == 'null' ||
+        s.toLowerCase() == 'n/a' ||
+        s.toLowerCase() == 'undefined') {
+      return '';
+    }
+    return s;
+  }
+
+  String _normalizeTenDigitPhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length > 10) {
+      return digits.substring(digits.length - 10);
+    }
+    return digits;
+  }
+
+  Future<void> _loadCustomerSuggestions() async {
+    if (_customersLoaded || _loadingCustomers) return;
+    _firestore ??= FirestoreService.instance;
+    if (mounted) {
+      setState(() => _loadingCustomers = true);
+    } else {
+      _loadingCustomers = true;
+    }
+
+    try {
+      final snapshots = await Future.wait([
+        _firestore!.collection('AMC_user').get(),
+        _firestore!.collection('Admin_ticket_entry').get(),
+      ]);
+
+      final amcSnap = snapshots[0];
+      final ticketSnap = snapshots[1];
+
+      final Map<String, _BarcodeCustomerOption> deduped = {};
+
+      void addOption({
+        required String id,
+        required String name,
+        required String phone,
+      }) {
+        if (name.isEmpty) return;
+        final normalizedPhone = _normalizeTenDigitPhone(phone);
+        final key = id.isNotEmpty
+            ? 'id:${id.toLowerCase()}'
+            : 'name:${name.toLowerCase()}|phone:$normalizedPhone';
+        if (!deduped.containsKey(key)) {
+          deduped[key] = _BarcodeCustomerOption(
+            customerId: id,
+            name: name,
+            phone: normalizedPhone,
+          );
+        } else if (deduped[key]!.phone.isEmpty && normalizedPhone.isNotEmpty) {
+          deduped[key] = _BarcodeCustomerOption(
+            customerId: deduped[key]!.customerId,
+            name: deduped[key]!.name,
+            phone: normalizedPhone,
+          );
+        }
+      }
+
+      for (final doc in amcSnap.docs) {
+        final data = doc.data();
+        final id = _cleanValue(data['Id'] ?? doc.id);
+        final name = _cleanValue(data['name']);
+        final phone = _cleanValue(data['Phone Number'] ?? data['phone']);
+        addOption(id: id, name: name, phone: phone);
+      }
+
+      for (final doc in ticketSnap.docs) {
+        final data = doc.data();
+        final id = _cleanValue(data['id'] ?? data['customerId']);
+        final name = _cleanValue(data['customerName'] ?? data['name']);
+        final phone = _cleanValue(data['mobileNumber'] ?? data['phone']);
+        addOption(id: id, name: name, phone: phone);
+      }
+
+      final list = deduped.values.toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+      _allCustomers
+        ..clear()
+        ..addAll(list);
+      _customersLoaded = true;
+    } catch (e) {
+      debugPrint('Customer suggestion load error: $e');
+    } finally {
+      _loadingCustomers = false;
+      if (mounted && _customerNameFocusNode.hasFocus) {
+        _filterCustomerSuggestions(_customerNameController.text);
+      }
+    }
+  }
+
+  void _filterCustomerSuggestions(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() {
+        _filteredCustomers = [];
+        _showCustomerSuggestions = false;
+      });
+      return;
+    }
+
+    final startsWithMatches = <_BarcodeCustomerOption>[];
+    final containsMatches = <_BarcodeCustomerOption>[];
+    for (final c in _allCustomers) {
+      final lowerName = c.name.toLowerCase();
+      if (lowerName.startsWith(q)) {
+        startsWithMatches.add(c);
+      } else if (lowerName.contains(q)) {
+        containsMatches.add(c);
+      }
+    }
+
+    setState(() {
+      _filteredCustomers = [...startsWithMatches, ...containsMatches]
+          .take(20)
+          .toList();
+      _showCustomerSuggestions = true;
+    });
+  }
+
+  void _onCustomerNameChanged(String value) {
+    if (!_customersLoaded && !_loadingCustomers) {
+      _loadCustomerSuggestions();
+    }
+
+    // Clear previously linked customer details if the admin modifies the name
+    if (_selectedCustomerOption != null &&
+        value.trim() != _selectedCustomerOption!.name) {
+      _selectedCustomerOption = null;
+      _selectedCustomerId = '';
+      _customerPhoneController.clear();
+    }
+
+    _filterCustomerSuggestions(value);
+  }
+
+  void _selectCustomerSuggestion(_BarcodeCustomerOption customer) {
+    setState(() {
+      _selectedCustomerOption = customer;
+      _selectedCustomerId = customer.customerId;
+      _customerNameController.text = customer.name;
+      _customerNameController.selection = TextSelection.collapsed(
+        offset: customer.name.length,
+      );
+      _customerPhoneController.text = customer.phone;
+      _showCustomerSuggestions = false;
+    });
+    _customerNameFocusNode.unfocus();
   }
 
   void _initializeDates() {
@@ -110,7 +280,7 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
         'warrantyStartDate': _warrantyStartDate,
         'warrantyEndDate': _warrantyEndDate,
         'customerName': _customerNameController.text.trim(),
-        'customerId': _customerIdController.text.trim(),
+        'customerId': _selectedCustomerId,
         'customerPhone': _customerPhoneController.text.trim(),
         'createdAt': FieldValue.serverTimestamp(),
         'userlog': 'Admin',
@@ -137,13 +307,16 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
     setState(() {
       scannedCode = null;
       _isScanning = true;
+      _selectedCustomerId = '';
+      _selectedCustomerOption = null;
+      _filteredCustomers = [];
+      _showCustomerSuggestions = false;
     });
     _productNameController.clear();
     _brandNameController.clear();
     _serialNumberController.clear();
     _modelNumberController.clear();
     _customerNameController.clear();
-    _customerIdController.clear();
     _customerPhoneController.clear();
     _initializeDates();
     _scannerController?.start();
@@ -282,11 +455,7 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
                       icon: Icons.person_rounded,
                       title: 'Customer Information',
                       children: [
-                        _field(_customerNameController, 'Customer Name',
-                            Icons.person_rounded,
-                            required: true),
-                        _field(_customerIdController, 'Customer ID',
-                            Icons.badge_rounded),
+                        _buildCustomerNameAutocompleteField(),
                         _field(_customerPhoneController, 'Customer Phone',
                             Icons.phone_rounded,
                             keyboardType: TextInputType.phone,
@@ -742,6 +911,223 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
       ),
     );
   }
+
+  Widget _buildCustomerNameAutocompleteField() {
+    return TapRegion(
+      onTapOutside: (_) {
+        if (_showCustomerSuggestions && mounted) {
+          setState(() => _showCustomerSuggestions = false);
+        }
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextFormField(
+            controller: _customerNameController,
+            focusNode: _customerNameFocusNode,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF0F172A),
+            ),
+            onChanged: _onCustomerNameChanged,
+            validator: (v) => (v == null || v.trim().isEmpty)
+                ? 'Customer Name is required'
+                : null,
+            decoration: InputDecoration(
+              labelText: 'Customer Name',
+              labelStyle: TextStyle(
+                color: primaryColor,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+              hintText: 'Type customer name to search or add new...',
+              hintStyle: const TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 13,
+              ),
+              prefixIcon: Icon(
+                Icons.person_rounded,
+                color: primaryColor.withValues(alpha: 0.7),
+                size: 20,
+              ),
+              suffixIcon: _customerNameController.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: Color(0xFF64748B),
+                      ),
+                      onPressed: () {
+                        _customerNameController.clear();
+                        _onCustomerNameChanged('');
+                      },
+                    )
+                  : null,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: primaryColor, width: 2),
+              ),
+              errorBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: errorColor, width: 1.5),
+              ),
+              focusedErrorBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: errorColor, width: 2),
+              ),
+              filled: true,
+              fillColor: const Color(0xFFF8FAFC),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
+            ),
+          ),
+          if (_showCustomerSuggestions)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              constraints: const BoxConstraints(maxHeight: 200),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: _loadingCustomers && _filteredCustomers.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 10),
+                          Text(
+                            'Loading customers...',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _filteredCustomers.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.person_add_alt_1_rounded,
+                            size: 16,
+                            color: Color(0xFF64748B),
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'No matching customer — enter phone below for new customer',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF64748B),
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: _filteredCustomers.length,
+                      separatorBuilder: (_, _) =>
+                          const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                      itemBuilder: (context, index) {
+                        final customer = _filteredCustomers[index];
+                        return InkWell(
+                          onTap: () => _selectCustomerSuggestion(customer),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 18,
+                                  color: primaryColor,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    customer.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                  ),
+                                ),
+                                if (customer.phone.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    customer.phone,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF64748B),
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BarcodeCustomerOption {
+  final String customerId;
+  final String name;
+  final String phone;
+
+  const _BarcodeCustomerOption({
+    required this.customerId,
+    required this.name,
+    required this.phone,
+  });
 }
 
 // ── Corner-bracket scanner overlay painter ────

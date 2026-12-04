@@ -16,6 +16,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_notifications_page
 import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_notifications_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_notifications_page.dart';
+import 'package:subscription_rooks_app/frontend/screens/engineer_reminder_detail_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_feedback_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_detail_screen.dart';
@@ -87,8 +88,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         iOS: const DarwinNotificationDetails(),
       );
 
+      final notifKey = NotificationService.buildNotificationDedupKey(
+        message.data,
+        fallbackId: message.messageId,
+      );
       await localNotifications.show(
-        id: message.hashCode,
+        id: NotificationService.resolveStableNotificationId(
+          notifKey.isNotEmpty ? notifKey : null,
+        ),
         title: title,
         body: body,
         notificationDetails: platformDetails,
@@ -206,21 +213,73 @@ class NotificationService {
 
   String? _pendingNotificationPayload;
   bool _isNavigationReady = false;
+  bool _isInitialized = false;
+  Future<void>? _initializingFuture;
   String? _currentRegisteredRole;
   String? _currentRegisteredUserId;
   String? _currentRegisteredToken;
   String? _currentRegisteredTenant;
+  StreamSubscription<RemoteMessage>? _onMessageSubscription;
+  StreamSubscription<RemoteMessage>? _onMessageOpenedAppSubscription;
   StreamSubscription<String>? _tokenRefreshSubscription;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
   _customerNotificationsSubscription;
   final Set<String> _locallyHandledNotificationIds = {};
   final Map<String, int> _recentNotificationTimestamps = {};
+  final Map<String, int> _recentDialogTimestamps = {};
+
+  bool get hasRegisteredToken =>
+      _currentRegisteredToken != null && _currentRegisteredToken!.isNotEmpty;
+
+  /// Builds a deterministic deduplication key shared across FCM and Firestore
+  /// listeners for the same notification event.
+  static String buildNotificationDedupKey(
+    Map<String, dynamic> data, {
+    String? fallbackId,
+  }) {
+    final eventId = (data['eventId'] ?? '').toString().trim();
+    if (eventId.isNotEmpty) return eventId;
+
+    final remId = (data['reminderId'] ?? '').toString().trim();
+    final schedId = (data['scheduleId'] ?? '').toString().trim();
+    if (remId.isNotEmpty && schedId.isNotEmpty) {
+      return 'rem_${remId}_$schedId';
+    }
+
+    final notifId = (data['notificationId'] ?? '').toString().trim();
+    if (notifId.isNotEmpty) return notifId;
+
+    final fb = (fallbackId ?? '').trim();
+    if (fb.isNotEmpty) return fb;
+
+    final bookingId =
+        (data['bookingId'] ?? data['ticketId'] ?? '').toString().trim();
+    final type =
+        (data['type'] ?? data['notificationType'] ?? '').toString().trim();
+    final status = (data['status'] ?? '').toString().trim();
+    final combined = '${bookingId}_${type}_$status';
+    return combined == '__' ? '' : combined;
+  }
+
+  /// Computes a deterministic 31-bit Android notification ID from an event key
+  /// so matching alerts replace rather than stack duplicates.
+  static int resolveStableNotificationId(String? key) {
+    if (key == null || key.isEmpty) {
+      return DateTime.now().millisecondsSinceEpoch.remainder(100000);
+    }
+    var hash = 0x811c9dc5;
+    for (final unit in key.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash == 0 ? 1 : hash;
+  }
 
   bool _isDuplicateNotification(String? key) {
     if (key == null || key.isEmpty) return false;
     final now = DateTime.now().millisecondsSinceEpoch;
-    // Clean old keys (> 30s)
-    _recentNotificationTimestamps.removeWhere((_, time) => now - time > 30000);
+    // Retain recent keys for 5 minutes to suppress FCM/Firestore races and retries
+    _recentNotificationTimestamps.removeWhere((_, time) => now - time > 300000);
     if (_recentNotificationTimestamps.containsKey(key)) {
       return true;
     }
@@ -230,6 +289,19 @@ class NotificationService {
 
   /// Tracks recent in-app alerts so Firestore and FCM listeners do not pop duplicates.
   bool checkAndMarkRecentEvent(String? key) => _isDuplicateNotification(key);
+
+  /// Tracks foreground in-app dialog alerts separately from OS tray notifications
+  /// so tray delivery deduplication does not suppress the in-app popup once.
+  bool checkAndMarkRecentDialogEvent(String? key) {
+    if (key == null || key.isEmpty) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _recentDialogTimestamps.removeWhere((_, time) => now - time > 300000);
+    if (_recentDialogTimestamps.containsKey(key)) {
+      return true;
+    }
+    _recentDialogTimestamps[key] = now;
+    return false;
+  }
 
   bool get hasPendingNotification => _pendingNotificationPayload != null;
 
@@ -254,6 +326,21 @@ class NotificationService {
   }
 
   Future<void> initialize() async {
+    if (_isInitialized) {
+      return;
+    }
+    if (_initializingFuture != null) {
+      return _initializingFuture;
+    }
+    _initializingFuture = _initializeInternal();
+    try {
+      await _initializingFuture;
+    } finally {
+      _initializingFuture = null;
+    }
+  }
+
+  Future<void> _initializeInternal() async {
     LoggerUtil.i(
       "Initializing NotificationService with white-label UI enhancements...",
     );
@@ -263,6 +350,7 @@ class NotificationService {
       LoggerUtil.i(
         "Running on web, skipping FCM and local notifications initialization",
       );
+      _isInitialized = true;
       return;
     }
 
@@ -368,7 +456,10 @@ class NotificationService {
     );
 
     // 5. Set up Foreground handling (Styled local push in notification tray)
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    await _onMessageSubscription?.cancel();
+    _onMessageSubscription = FirebaseMessaging.onMessage.listen((
+      RemoteMessage message,
+    ) {
       LoggerUtil.i(
         "Foreground message received: ${message.notification?.title ?? message.data['title']}",
       );
@@ -376,12 +467,14 @@ class NotificationService {
     });
 
     // 6. Handle app opened from notification (Background state)
-    FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-      LoggerUtil.i(
-        "App opened from notification (background): ${message.notification?.title}",
-      );
-      _handleNotificationResponse(_encodeRemoteMessageData(message));
-    });
+    await _onMessageOpenedAppSubscription?.cancel();
+    _onMessageOpenedAppSubscription =
+        FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
+          LoggerUtil.i(
+            "App opened from notification (background): ${message.notification?.title}",
+          );
+          _handleNotificationResponse(_encodeRemoteMessageData(message));
+        });
 
     // 7. Capture terminated-state notification launches (FCM or Local Notification)
     // and queue until SplashScreen finishes session & tenant initialization.
@@ -418,6 +511,7 @@ class NotificationService {
     } catch (e) {
       LoggerUtil.w("FCM token unavailable (will retry): $e");
     }
+    _isInitialized = true;
   }
 
   String _encodeRemoteMessageData(RemoteMessage message) {
@@ -529,14 +623,70 @@ class NotificationService {
 
       if (type == 'engineer_notifications' ||
           data['audience'] == 'engineer' ||
-          role == 'engineer') {
+          role == 'engineer' ||
+          data['screen'] == 'engineer_reminder_detail') {
+        final remId = (data['reminderId'] ?? '').toString().trim();
+        final isReminderPayload =
+            type == 'product_renewal_reminder' ||
+            data['screen'] == 'engineer_reminder_detail' ||
+            remId.isNotEmpty;
         final user = FirebaseAuth.instance.currentUser;
+        final resolvedEngName =
+            (data['engineerName'] ??
+                    data['assignedStaffName'] ??
+                    user?.displayName ??
+                    '')
+                .toString()
+                .trim();
+        final resolvedEngId =
+            (data['engineerId'] ??
+                    data['assignedStaffId'] ??
+                    data['userId'] ??
+                    user?.uid ??
+                    '')
+                .toString()
+                .trim();
+        final tenantId = (data['tenantId'] ?? ThemeService.instance.databaseName)
+            .toString()
+            .trim();
+        final notifId = (data['notificationId'] ??
+                data['docId'] ??
+                data['eventId'] ??
+                '')
+            .toString()
+            .trim();
+        if (notifId.isNotEmpty && tenantId.isNotEmpty) {
+          FirestoreService.instance
+              .collection('notifications', tenantId: tenantId)
+              .doc(notifId)
+              .update({'seen': true, 'processed': true})
+              .catchError((_) {});
+        }
+
+        if (isReminderPayload) {
+          navState.push(
+            MaterialPageRoute(
+              builder: (_) => EngineerReminderDetailScreen(
+                reminderId: remId,
+                engineerName: resolvedEngName,
+                engineerId: resolvedEngId.isNotEmpty ? resolvedEngId : null,
+                tenantId: tenantId.isNotEmpty ? tenantId : null,
+                fallbackTitle: data['title']?.toString(),
+                fallbackBody: data['body']?.toString(),
+                fallbackCustomerName: data['customerName']?.toString(),
+                fallbackDueDate: data['dueDate']?.toString(),
+              ),
+            ),
+          );
+          return;
+        }
+
         navState.push(
           MaterialPageRoute(
             builder: (_) => EngineerNotificationsPage(
               engineerName:
-                  data['engineerName'] ?? user?.displayName ?? 'Engineer',
-              engineerId: user?.uid,
+                  resolvedEngName.isNotEmpty ? resolvedEngName : 'Engineer',
+              engineerId: resolvedEngId.isNotEmpty ? resolvedEngId : user?.uid,
               userEmail: user?.email ?? '',
             ),
           ),
@@ -723,6 +873,15 @@ class NotificationService {
       return;
     }
 
+    final dedupKey = buildNotificationDedupKey(
+      data ?? const <String, dynamic>{},
+      fallbackId: data?['docId'] ?? data?['id'],
+    );
+    if (dedupKey.isNotEmpty && _isDuplicateNotification(dedupKey)) {
+      LoggerUtil.d("Skipping duplicate local notification: $dedupKey");
+      return;
+    }
+
     final theme = ThemeService.instance;
     final primaryColor = theme.primaryColor;
     final appName = theme.appName.isNotEmpty ? theme.appName : 'ServNex';
@@ -768,7 +927,7 @@ class NotificationService {
     try {
       final payloadString = data != null ? jsonEncode(data) : null;
       await _localNotifications.show(
-        id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
+        id: resolveStableNotificationId(dedupKey.isNotEmpty ? dedupKey : null),
         title: title,
         body: body,
         notificationDetails: platformDetails,
@@ -787,11 +946,11 @@ class NotificationService {
       return;
     }
 
-    final notifKey = message.data['eventId'] ??
-        message.data['notificationId'] ??
-        message.messageId ??
-        "${message.data['bookingId']}_${message.data['type']}_${message.data['status']}";
-    if (_isDuplicateNotification(notifKey?.toString())) {
+    final notifKey = buildNotificationDedupKey(
+      message.data,
+      fallbackId: message.messageId,
+    );
+    if (notifKey.isNotEmpty && _isDuplicateNotification(notifKey)) {
       LoggerUtil.d("Skipping duplicate foreground push: $notifKey");
       return;
     }
@@ -845,7 +1004,7 @@ class NotificationService {
 
     final payload = _encodeRemoteMessageData(message);
     await _localNotifications.show(
-      id: message.hashCode,
+      id: resolveStableNotificationId(notifKey.isNotEmpty ? notifKey : null),
       title: title,
       body: body,
       notificationDetails: platformDetails,
@@ -1210,15 +1369,28 @@ class NotificationService {
     String engName,
     String engId,
   ) {
-    final docEngName =
-        (d['engineerName'] ?? '').toString().trim().toLowerCase();
+    final docEngName = (d['engineerName'] ?? d['assignedStaffName'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     final docHelperName =
         (d['helperName'] ?? d['Helper1'] ?? '').toString().trim().toLowerCase();
     final docEngId =
-        (d['engineerId'] ?? d['userId'] ?? '').toString().trim().toLowerCase();
+        (d['engineerId'] ?? d['assignedStaffId'] ?? d['userId'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+    final type = (d['type'] ?? d['notificationType'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isReminder =
+        type == 'product_renewal_reminder' ||
+        (d['reminderId'] ?? '').toString().trim().isNotEmpty;
 
     if (docEngName.isEmpty && docEngId.isEmpty && docHelperName.isEmpty) {
-      return true;
+      return !isReminder;
     }
     if (engName.isNotEmpty &&
         (docEngName == engName || docHelperName == engName)) {
@@ -1248,7 +1420,7 @@ class NotificationService {
         .where('audience', isEqualTo: 'engineer')
         .snapshots()
         .map((snapshot) {
-          final docs = snapshot.docs
+          final rawDocs = snapshot.docs
               .where((doc) {
                 final d = doc.data();
                 final type = d['type']?.toString().toLowerCase();
@@ -1265,7 +1437,7 @@ class NotificationService {
               })
               .toList();
 
-          docs.sort((a, b) {
+          rawDocs.sort((a, b) {
             final tsA = a['timestamp'] as Timestamp?;
             final tsB = b['timestamp'] as Timestamp?;
             if (tsA == null && tsB == null) return 0;
@@ -1273,6 +1445,25 @@ class NotificationService {
             if (tsB == null) return 1;
             return tsB.compareTo(tsA); // Descending (newest first)
           });
+
+          final seenReminderEvents = <String>{};
+          final docs = <Map<String, dynamic>>[];
+          for (final data in rawDocs) {
+            final type = (data['type'] ?? '').toString().toLowerCase();
+            final remId = (data['reminderId'] ?? '').toString().trim();
+            if (type == 'product_renewal_reminder' || remId.isNotEmpty) {
+              final dedupKey = (data['eventId'] ??
+                      (remId.isNotEmpty
+                          ? 'rem_${remId}_${data['scheduleId'] ?? ''}'
+                          : ''))
+                  .toString()
+                  .trim();
+              if (dedupKey.isNotEmpty && !seenReminderEvents.add(dedupKey)) {
+                continue;
+              }
+            }
+            docs.add(data);
+          }
           return docs;
         });
   }

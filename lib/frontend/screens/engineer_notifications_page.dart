@@ -8,6 +8,7 @@ import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/models/notification_model.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_dashboard_page.dart';
+import 'package:subscription_rooks_app/frontend/screens/engineer_reminder_detail_screen.dart';
 
 class EngineerNotificationsPage extends StatefulWidget {
   final String engineerName;
@@ -100,23 +101,38 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
             }
 
             final rawNotifications = snapshot.data ?? [];
-            final notifications = rawNotifications
-                .map(
-                  (data) => NotificationModel(
-                    id: data['id'] ?? '',
-                    title: data['title'] ?? 'No Title',
-                    body: data['body'] ?? 'No Content',
-                    timestamp:
-                        (data['timestamp'] as Timestamp?)?.toDate() ??
-                        DateTime.now(),
-                    seen: data['seen'] ?? false,
-                    type: data['type'],
-                    bookingId: data['bookingId'] ?? data['ticketId'],
-                    customerName: data['customerName'],
-                    audience: data['audience'],
-                  ),
-                )
-                .toList();
+            final dueDatesById = <String, String>{};
+            final notifications = rawNotifications.map((data) {
+              final id = (data['id'] ?? '').toString();
+              final additional = data['additionalData'] is Map
+                  ? data['additionalData'] as Map
+                  : null;
+              final dueDate =
+                  (data['dueDate'] ?? additional?['dueDate'] ?? '')
+                      .toString()
+                      .trim();
+              if (id.isNotEmpty && dueDate.isNotEmpty) {
+                dueDatesById[id] = dueDate;
+              }
+              final reminderId =
+                  (data['reminderId'] ?? additional?['reminderId'] ?? '')
+                      .toString()
+                      .trim();
+              return NotificationModel(
+                id: id,
+                title: data['title'] ?? 'No Title',
+                body: data['body'] ?? 'No Content',
+                timestamp:
+                    (data['timestamp'] as Timestamp?)?.toDate() ??
+                    DateTime.now(),
+                seen: data['seen'] ?? false,
+                type: data['type'],
+                bookingId: data['bookingId'] ?? data['ticketId'],
+                reminderId: reminderId.isNotEmpty ? reminderId : null,
+                customerName: data['customerName'],
+                audience: data['audience'],
+              );
+            }).toList();
 
             if (notifications.isEmpty) {
               return _buildEmptyState(context);
@@ -191,6 +207,7 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
                   notification,
                   tenantId,
                   primaryColor,
+                  dueDate: dueDatesById[notification.id] ?? '',
                 );
               },
             );
@@ -256,11 +273,17 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
     BuildContext context,
     NotificationModel notification,
     String tenantId,
-    Color primaryColor,
-  ) {
+    Color primaryColor, {
+    String dueDate = '',
+  }) {
     final typeInfo = _resolveTypeInfo(notification.type, primaryColor);
     final isUnread = !notification.seen;
-    final isOpeningThis = _loadingTicketId == notification.bookingId;
+    final reminderId = (notification.reminderId ?? '').trim();
+    final isReminder =
+        notification.type == 'product_renewal_reminder' ||
+        reminderId.isNotEmpty;
+    final isOpeningThis =
+        !isReminder && _loadingTicketId == notification.bookingId;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -290,7 +313,11 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () => _handleNotificationTap(notification, tenantId),
+          onTap: () => _handleNotificationTap(
+            notification,
+            tenantId,
+            dueDate: dueDate,
+          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -410,9 +437,43 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
                     height: 1.45,
                   ),
                 ),
+                if (isReminder && dueDate.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          LucideIcons.calendar,
+                          size: 13,
+                          color: Color(0xFFDC2626),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Due: $dueDate',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFFDC2626),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 // Bottom Meta: Customer Info & Tap action prompt
                 if ((notification.customerName != null &&
                         notification.customerName!.isNotEmpty) ||
+                    isReminder ||
                     (notification.bookingId != null &&
                         notification.bookingId!.isNotEmpty)) ...[
                   const SizedBox(height: 12),
@@ -443,8 +504,30 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
                               ),
                             ],
                           ),
-                        ),
-                      if (notification.bookingId != null &&
+                        )
+                      else
+                        const Spacer(),
+                      if (isReminder)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'View Reminder',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF4F46E5),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            const Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              size: 10,
+                              color: Color(0xFF4F46E5),
+                            ),
+                          ],
+                        )
+                      else if (notification.bookingId != null &&
                           notification.bookingId!.isNotEmpty)
                         Row(
                           mainAxisSize: MainAxisSize.min,
@@ -489,8 +572,9 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
 
   void _handleNotificationTap(
     NotificationModel notification,
-    String tenantId,
-  ) async {
+    String tenantId, {
+    String dueDate = '',
+  }) async {
     // 1. Mark notification as read
     if (!notification.seen) {
       await NotificationService.instance.markNotificationAsRead(
@@ -499,7 +583,32 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
       );
     }
 
-    // 2. Navigate to relevant ticket if bookingId exists
+    // 2. Navigate to Engineer-facing reminder details when notification is a reminder
+    final reminderId = (notification.reminderId ?? '').trim();
+    final isReminder =
+        notification.type == 'product_renewal_reminder' ||
+        reminderId.isNotEmpty;
+    if (isReminder) {
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => EngineerReminderDetailScreen(
+            reminderId: reminderId,
+            engineerName: widget.engineerName,
+            engineerId: widget.engineerId,
+            tenantId: tenantId,
+            fallbackTitle: notification.title,
+            fallbackBody: notification.body,
+            fallbackCustomerName: notification.customerName,
+            fallbackDueDate: dueDate,
+          ),
+        ),
+      );
+      return;
+    }
+
+    // 3. Navigate to relevant ticket if bookingId exists
     final bookingId = notification.bookingId?.trim() ?? '';
     if (bookingId.isEmpty) return;
 
@@ -645,6 +754,13 @@ class _EngineerNotificationsPageState extends State<EngineerNotificationsPage> {
           icon: LucideIcons.star,
           color: const Color(0xFFF59E0B),
           backgroundColor: const Color(0xFFFFFBEB),
+        );
+      case 'product_renewal_reminder':
+        return _TypeInfo(
+          label: 'REMINDER',
+          icon: LucideIcons.bellRing,
+          color: const Color(0xFF4F46E5),
+          backgroundColor: const Color(0xFFEEF2FF),
         );
       default:
         return _TypeInfo(

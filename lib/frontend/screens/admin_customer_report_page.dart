@@ -30,6 +30,14 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
   bool _loading = false;
   bool _isPdfViewing = false;
   bool _isPdfDownloading = false;
+
+  // Autocomplete suggestion cache & state
+  final List<_CustomerSuggestion> _allSuggestions = [];
+  List<_CustomerSuggestion> _filteredSuggestions = [];
+  bool _suggestionsLoaded = false;
+  bool _loadingSuggestions = false;
+  bool _showSuggestions = false;
+
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
@@ -50,6 +58,15 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
       begin: const Offset(0, 0.08),
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOut));
+
+    _searchFocusNode.addListener(() {
+      if (_searchFocusNode.hasFocus) {
+        _loadSuggestionIndex();
+        if (_controller.text.trim().isNotEmpty && mounted) {
+          setState(() => _updateFilteredSuggestions(_controller.text));
+        }
+      }
+    });
   }
 
   @override
@@ -65,7 +82,239 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
 
   Color get primaryColor => _brand;
 
-  Future<void> _fetchData(String input) async {
+  String _cleanField(dynamic value) {
+    if (value == null) return '';
+    final s = value.toString().trim();
+    if (s.isEmpty ||
+        s.toLowerCase() == 'null' ||
+        s.toLowerCase() == 'n/a' ||
+        s.toLowerCase() == 'undefined') {
+      return '';
+    }
+    return s;
+  }
+
+  Future<void> _loadSuggestionIndex() async {
+    if (_suggestionsLoaded || _loadingSuggestions) return;
+    if (mounted) {
+      setState(() => _loadingSuggestions = true);
+    } else {
+      _loadingSuggestions = true;
+    }
+
+    try {
+      final firestore = FirestoreService.instance;
+      final snapshots = await Future.wait([
+        firestore.collection('AMC_user').get(),
+        firestore.collection('Admin_ticket_entry').get(),
+      ]);
+
+      final amcSnap = snapshots[0];
+      final ticketSnap = snapshots[1];
+
+      final Map<String, _MutableCustomerSuggestion> byKey = {};
+      final Map<String, String> keyById = {};
+      final Map<String, String> keyByPhone = {};
+
+      void registerEntry({
+        required String customerId,
+        required String name,
+        required String phone,
+        String? bookingId,
+        required bool isAmc,
+      }) {
+        if (customerId.isEmpty &&
+            name.isEmpty &&
+            phone.isEmpty &&
+            (bookingId == null || bookingId.isEmpty)) {
+          return;
+        }
+
+        final idLower = customerId.toLowerCase();
+        final phoneLower = phone.toLowerCase();
+
+        final String canonicalKey;
+        if (idLower.isNotEmpty) {
+          canonicalKey = keyById[idLower] ?? 'id:$idLower';
+        } else if (phoneLower.isNotEmpty) {
+          canonicalKey = keyByPhone[phoneLower] ?? 'phone:$phoneLower';
+        } else if (name.isNotEmpty) {
+          canonicalKey = 'name:${name.toLowerCase()}';
+        } else {
+          canonicalKey = 'booking:${bookingId!.toLowerCase()}';
+        }
+
+        final entry = byKey.putIfAbsent(
+          canonicalKey,
+          () => _MutableCustomerSuggestion(
+            customerId: customerId,
+            name: name,
+            phone: phone,
+            isAmc: isAmc,
+          ),
+        );
+
+        if (entry.customerId.isEmpty && customerId.isNotEmpty) {
+          entry.customerId = customerId;
+        }
+        if (entry.name.isEmpty && name.isNotEmpty) {
+          entry.name = name;
+        }
+        if (entry.phone.isEmpty && phone.isNotEmpty) {
+          entry.phone = phone;
+        }
+        if (isAmc) {
+          entry.isAmc = true;
+        }
+        if (bookingId != null && bookingId.isNotEmpty) {
+          entry.bookingIds.add(bookingId);
+        }
+
+        if (idLower.isNotEmpty) keyById.putIfAbsent(idLower, () => canonicalKey);
+        if (phoneLower.isNotEmpty) {
+          keyByPhone.putIfAbsent(phoneLower, () => canonicalKey);
+        }
+      }
+
+      for (final doc in amcSnap.docs) {
+        final data = doc.data();
+        final id = _cleanField(data['Id'] ?? doc.id);
+        final name = _cleanField(data['name']);
+        final phone = _cleanField(data['Phone Number'] ?? data['phone']);
+        registerEntry(
+          customerId: id,
+          name: name,
+          phone: phone,
+          isAmc: true,
+        );
+      }
+
+      for (final doc in ticketSnap.docs) {
+        final data = doc.data();
+        final id = _cleanField(data['id'] ?? data['customerId']);
+        final name = _cleanField(data['customerName'] ?? data['name']);
+        final phone = _cleanField(data['mobileNumber'] ?? data['phone']);
+        final bookingId = _cleanField(data['bookingId'] ?? doc.id);
+        registerEntry(
+          customerId: id,
+          name: name,
+          phone: phone,
+          bookingId: bookingId,
+          isAmc: id.toUpperCase().startsWith('AMC'),
+        );
+      }
+
+      final suggestions = byKey.values
+          .map((e) => e.toImmutable())
+          .toList()
+        ..sort(
+          (a, b) => a.displayName.toLowerCase().compareTo(
+            b.displayName.toLowerCase(),
+          ),
+        );
+
+      _allSuggestions
+        ..clear()
+        ..addAll(suggestions);
+      _suggestionsLoaded = true;
+    } catch (_) {
+      // Keep search usable even if suggestion preloading fails
+    } finally {
+      _loadingSuggestions = false;
+      if (mounted) {
+        setState(() {
+          if (_controller.text.trim().isNotEmpty && _searchFocusNode.hasFocus) {
+            _updateFilteredSuggestions(_controller.text);
+          }
+        });
+      }
+    }
+  }
+
+  void _updateFilteredSuggestions(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      _filteredSuggestions = [];
+      _showSuggestions = false;
+      return;
+    }
+
+    int score(_CustomerSuggestion s) {
+      final id = s.customerId.toLowerCase();
+      final name = s.name.toLowerCase();
+      final phone = s.phone.toLowerCase();
+      final bookings = s.bookingIds.map((b) => b.toLowerCase()).toList();
+
+      if (id.startsWith(q)) return 0;
+      if (name.startsWith(q)) return 1;
+      if (bookings.any((b) => b.startsWith(q))) return 2;
+      if (phone.startsWith(q)) return 3;
+      if (id.contains(q)) return 4;
+      if (name.contains(q)) return 5;
+      if (bookings.any((b) => b.contains(q))) return 6;
+      if (phone.contains(q)) return 7;
+      return 99;
+    }
+
+    final matches = _allSuggestions.where((s) => score(s) < 99).toList()
+      ..sort((a, b) {
+        final cmp = score(a).compareTo(score(b));
+        if (cmp != 0) return cmp;
+        return a.displayName.toLowerCase().compareTo(
+          b.displayName.toLowerCase(),
+        );
+      });
+
+    _filteredSuggestions = matches.take(25).toList();
+    _showSuggestions = true;
+  }
+
+  String? _matchedBookingId(_CustomerSuggestion s, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    for (final b in s.bookingIds) {
+      if (b.toLowerCase().contains(q)) return b;
+    }
+    return null;
+  }
+
+  void _selectSuggestion(_CustomerSuggestion suggestion) {
+    final query = _controller.text.trim();
+    final q = query.toLowerCase();
+    final matchedBooking = _matchedBookingId(suggestion, query);
+    final matchedCustomerField =
+        suggestion.customerId.toLowerCase().contains(q) ||
+        suggestion.name.toLowerCase().contains(q) ||
+        suggestion.phone.toLowerCase().contains(q);
+
+    final bool useBookingSearch =
+        !matchedCustomerField && matchedBooking != null;
+    final searchValue =
+        useBookingSearch ? matchedBooking : suggestion.primarySearchKey;
+
+    setState(() {
+      _controller.text = searchValue;
+      _controller.selection = TextSelection.collapsed(
+        offset: searchValue.length,
+      );
+      _showSuggestions = false;
+    });
+    _searchFocusNode.unfocus();
+    _fetchData(
+      searchValue,
+      selectedCustomerId:
+          (!useBookingSearch && suggestion.customerId.isNotEmpty)
+              ? suggestion.customerId
+              : null,
+      selectedBookingId: useBookingSearch ? matchedBooking : null,
+    );
+  }
+
+  Future<void> _fetchData(
+    String input, {
+    String? selectedCustomerId,
+    String? selectedBookingId,
+  }) async {
     final searchInput = input.trim();
     if (searchInput.isEmpty) {
       _showSnack(
@@ -87,102 +336,190 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
 
     try {
       final firestore = FirestoreService.instance;
+      final explicitCustomerId = _cleanField(selectedCustomerId);
+      final explicitBookingId = _cleanField(selectedBookingId);
+      final lookupId = explicitCustomerId.isNotEmpty
+          ? explicitCustomerId
+          : searchInput;
 
       // 1. Search AMC_user collection for Customer Profile
       Map<String, dynamic>? foundAmcUser;
-      try {
-        final docById = await firestore
-            .collection('AMC_user')
-            .doc(searchInput)
-            .get();
-        if (docById.exists && docById.data() != null) {
-          foundAmcUser = docById.data();
-        }
-      } catch (_) {}
+      String foundAmcDocId = '';
+      if (explicitBookingId.isEmpty) {
+        try {
+          final docById = await firestore
+              .collection('AMC_user')
+              .doc(lookupId)
+              .get();
+          if (docById.exists && docById.data() != null) {
+            foundAmcUser = docById.data();
+            foundAmcDocId = docById.id;
+          }
+        } catch (_) {}
 
-      if (foundAmcUser == null) {
-        final amcSnapshots = await Future.wait([
-          firestore
-              .collection('AMC_user')
-              .where('Id', isEqualTo: searchInput)
-              .get(),
-          firestore
-              .collection('AMC_user')
-              .where('Phone Number', isEqualTo: searchInput)
-              .get(),
-          firestore
-              .collection('AMC_user')
-              .where('email', isEqualTo: searchInput)
-              .get(),
-        ]);
-        for (final snap in amcSnapshots) {
-          if (snap.docs.isNotEmpty) {
-            foundAmcUser = snap.docs.first.data();
-            break;
+        if (foundAmcUser == null) {
+          final amcSnapshots = await Future.wait([
+            firestore
+                .collection('AMC_user')
+                .where('Id', isEqualTo: lookupId)
+                .get(),
+            if (explicitCustomerId.isEmpty)
+              firestore
+                  .collection('AMC_user')
+                  .where('Phone Number', isEqualTo: searchInput)
+                  .get(),
+            if (explicitCustomerId.isEmpty)
+              firestore
+                  .collection('AMC_user')
+                  .where('email', isEqualTo: searchInput)
+                  .get(),
+          ]);
+          for (final snap in amcSnapshots) {
+            if (snap.docs.isNotEmpty) {
+              foundAmcUser = snap.docs.first.data();
+              foundAmcDocId = snap.docs.first.id;
+              break;
+            }
           }
         }
-      }
 
-      // If still not found, search all AMC_user documents for matching fields
-      if (foundAmcUser == null) {
-        final allAmcUsers = await firestore.collection('AMC_user').get();
-        final lowerInput = searchInput.toLowerCase();
-        for (final doc in allAmcUsers.docs) {
-          final data = doc.data();
-          final id = (data['Id'] ?? '').toString().toLowerCase();
-          final phone = (data['Phone Number'] ?? '').toString().toLowerCase();
-          final email = (data['email'] ?? '').toString().toLowerCase();
-          final name = (data['name'] ?? '').toString().toLowerCase();
-
-          if (id == lowerInput ||
-              phone == lowerInput ||
-              email == lowerInput ||
-              name == lowerInput ||
-              doc.id.toLowerCase() == lowerInput) {
-            foundAmcUser = data;
-            break;
+        // Case-insensitive fallback scan on AMC_user
+        if (foundAmcUser == null) {
+          final allAmcUsers = await firestore.collection('AMC_user').get();
+          final lowerLookup = lookupId.toLowerCase();
+          for (final doc in allAmcUsers.docs) {
+            final data = doc.data();
+            final id = _cleanField(data['Id']).toLowerCase();
+            final docId = doc.id.trim().toLowerCase();
+            if (explicitCustomerId.isNotEmpty) {
+              if (id == lowerLookup || docId == lowerLookup) {
+                foundAmcUser = data;
+                foundAmcDocId = doc.id;
+                break;
+              }
+            } else {
+              final phone = _cleanField(data['Phone Number']).toLowerCase();
+              final email = _cleanField(data['email']).toLowerCase();
+              final name = _cleanField(data['name']).toLowerCase();
+              if (id == lowerLookup ||
+                  docId == lowerLookup ||
+                  phone == lowerLookup ||
+                  email == lowerLookup ||
+                  name == lowerLookup) {
+                foundAmcUser = data;
+                foundAmcDocId = doc.id;
+                break;
+              }
+            }
           }
         }
       }
 
       amcCustomerData = foundAmcUser;
 
-      // 2. Search Admin_ticket_entry collection for tickets
-      final String amcId = (foundAmcUser?['Id'] ?? searchInput).toString();
-      final String amcPhone = (foundAmcUser?['Phone Number'] ?? searchInput)
-          .toString();
-
-      final ticketSnapshots = await Future.wait([
-        firestore
-            .collection('Admin_ticket_entry')
-            .where('id', isEqualTo: searchInput)
-            .get(),
-        firestore
-            .collection('Admin_ticket_entry')
-            .where('mobileNumber', isEqualTo: searchInput)
-            .get(),
-        firestore
-            .collection('Admin_ticket_entry')
-            .where('bookingId', isEqualTo: searchInput)
-            .get(),
-        if (amcId != searchInput)
-          firestore
-              .collection('Admin_ticket_entry')
-              .where('id', isEqualTo: amcId)
-              .get(),
-        if (amcPhone != searchInput)
-          firestore
-              .collection('Admin_ticket_entry')
-              .where('mobileNumber', isEqualTo: amcPhone)
-              .get(),
-      ]);
+      // 2. Resolve exact target Customer ID (when searching/selecting a customer)
+      final String amcResolvedId = _cleanField(
+        foundAmcUser?['Id'] ?? foundAmcDocId,
+      );
+      final String targetCustomerId = explicitCustomerId.isNotEmpty
+          ? explicitCustomerId
+          : amcResolvedId;
 
       final Map<String, Map<String, dynamic>> uniqueTickets = {};
-      for (final snap in ticketSnapshots) {
+
+      if (explicitBookingId.isNotEmpty) {
+        // Exact Booking/Ticket ID lookup
+        final snap = await firestore
+            .collection('Admin_ticket_entry')
+            .where('bookingId', isEqualTo: explicitBookingId)
+            .get();
         for (final doc in snap.docs) {
           final data = doc.data();
-          final key = data['bookingId']?.toString() ?? doc.id;
+          final key = _cleanField(data['bookingId']).isNotEmpty
+              ? _cleanField(data['bookingId'])
+              : doc.id;
           uniqueTickets[key] = data;
+        }
+      } else if (targetCustomerId.isNotEmpty) {
+        // Strict Customer ID lookup & filtering: never mix other customers' tickets
+        final targetLower = targetCustomerId.toLowerCase();
+        final ticketSnapshots = await Future.wait([
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('id', isEqualTo: targetCustomerId)
+              .get(),
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('customerId', isEqualTo: targetCustomerId)
+              .get(),
+          if (searchInput != targetCustomerId && explicitCustomerId.isEmpty)
+            firestore
+                .collection('Admin_ticket_entry')
+                .where('id', isEqualTo: searchInput)
+                .get(),
+        ]);
+
+        for (final snap in ticketSnapshots) {
+          for (final doc in snap.docs) {
+            final data = doc.data();
+            final ticketCustId = _cleanField(
+              data['id'] ?? data['customerId'] ?? data['customerid'],
+            );
+            if (ticketCustId.toLowerCase() != targetLower) continue;
+            final key = _cleanField(data['bookingId']).isNotEmpty
+                ? _cleanField(data['bookingId'])
+                : doc.id;
+            uniqueTickets[key] = data;
+          }
+        }
+
+        // Case-insensitive fallback if Firestore exact-case where() returned nothing
+        if (uniqueTickets.isEmpty) {
+          final allTickets = await firestore
+              .collection('Admin_ticket_entry')
+              .get();
+          for (final doc in allTickets.docs) {
+            final data = doc.data();
+            final ticketCustId = _cleanField(
+              data['id'] ?? data['customerId'] ?? data['customerid'],
+            );
+            if (ticketCustId.toLowerCase() == targetLower) {
+              final key = _cleanField(data['bookingId']).isNotEmpty
+                  ? _cleanField(data['bookingId'])
+                  : doc.id;
+              uniqueTickets[key] = data;
+            }
+          }
+        }
+      } else {
+        // Non-AMC lookup by direct Customer ID, Mobile Number, or Booking ID
+        final ticketSnapshots = await Future.wait([
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('id', isEqualTo: searchInput)
+              .get(),
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('customerId', isEqualTo: searchInput)
+              .get(),
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('mobileNumber', isEqualTo: searchInput)
+              .get(),
+          firestore
+              .collection('Admin_ticket_entry')
+              .where('bookingId', isEqualTo: searchInput)
+              .get(),
+        ]);
+
+        for (final snap in ticketSnapshots) {
+          for (final doc in snap.docs) {
+            final data = doc.data();
+            final key = _cleanField(data['bookingId']).isNotEmpty
+                ? _cleanField(data['bookingId'])
+                : doc.id;
+            uniqueTickets[key] = data;
+          }
         }
       }
 
@@ -351,12 +688,17 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     if (a == null) return 'N/A';
     final s = _cleanPdfText(a.toString());
     if (s.isEmpty || s.toLowerCase() == 'null' || s.toLowerCase() == 'n/a') return 'N/A';
-    final clean = s.replaceAll('₹', '').replaceAll(RegExp(r'rs\.?', caseSensitive: false), '').trim();
+    final clean = s
+        .replaceAll('₹', '')
+        .replaceAll(',', '')
+        .replaceAll(RegExp(r'rs\.?', caseSensitive: false), '')
+        .trim();
     final p = double.tryParse(clean);
     if (p == null) return s;
-    return p == p.roundToDouble()
-        ? '₹${p.toInt()}'
-        : '₹${p.toStringAsFixed(2)}';
+    if (p == p.roundToDouble()) {
+      return '₹${NumberFormat('#,##0').format(p.toInt())}';
+    }
+    return '₹${NumberFormat('#,##0.00').format(p)}';
   }
 
   double _totalAmount(List<Map<String, dynamic>> records) => records.fold(
@@ -366,7 +708,11 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
       if (a == null) return s;
       final str = _cleanPdfText(a.toString());
       if (str.isEmpty || str.toLowerCase() == 'null' || str.toLowerCase() == 'n/a') return s;
-      final clean = str.replaceAll('₹', '').replaceAll(RegExp(r'rs\.?', caseSensitive: false), '').trim();
+      final clean = str
+          .replaceAll('₹', '')
+          .replaceAll(',', '')
+          .replaceAll(RegExp(r'rs\.?', caseSensitive: false), '')
+          .trim();
       final p = double.tryParse(clean);
       return s + (p ?? 0.0);
     },
@@ -526,7 +872,9 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     final theme = await PdfUtils.loadReportTheme();
     final pdf = pw.Document(theme: theme);
     final appName = ThemeService.instance.appName;
-    final generatedAt = DateFormat('dd MMM yyyy, HH:mm').format(DateTime.now());
+    final generatedAt = DateFormat(
+      'dd MMM yyyy, hh:mm a',
+    ).format(DateTime.now());
 
     pw.MemoryImage? logoImage;
     final logoUrl = ThemeService.instance.logoUrl;
@@ -537,19 +885,26 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        header: (ctx) => _pdfHeader(logoImage, appName, generatedAt),
+        margin: const pw.EdgeInsets.symmetric(horizontal: 32, vertical: 26),
+        header: (ctx) =>
+            _pdfHeader(logoImage, appName, generatedAt, records.length),
         footer: (ctx) => _pdfFooter(ctx, appName),
         build: (ctx) {
-          final widgets = <pw.Widget>[_pdfSummaryBox(records)];
+          final widgets = <pw.Widget>[
+            _pdfCustomerInfoSection(records),
+            pw.SizedBox(height: 12),
+            _pdfSummaryBox(records),
+          ];
           if (records.length > 1) {
             widgets
               ..add(pw.SizedBox(height: 14))
               ..add(_pdfIndex(records));
           }
+          widgets.add(pw.SizedBox(height: 14));
+          widgets.add(_pdfSectionTitle('Service & Ticket Details'));
           for (var i = 0; i < records.length; i++) {
             widgets
-              ..add(pw.SizedBox(height: 12))
+              ..add(pw.SizedBox(height: i == 0 ? 4 : 10))
               ..add(_pdfCard(records[i], i + 1, records.length));
           }
           return widgets;
@@ -563,20 +918,24 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     pw.MemoryImage? logo,
     String appName,
     String generatedAt,
+    int recordCount,
   ) {
+    final orgTitle = appName.isNotEmpty
+        ? appName
+        : 'ServNex Service Management';
     return pw.Container(
       margin: const pw.EdgeInsets.only(bottom: 14),
       padding: const pw.EdgeInsets.only(bottom: 10),
       decoration: pw.BoxDecoration(
-        border: pw.Border(bottom: pw.BorderSide(color: _pdfBrand, width: 2)),
+        border: pw.Border(bottom: pw.BorderSide(color: _pdfBrand, width: 1.8)),
       ),
       child: pw.Row(
         crossAxisAlignment: pw.CrossAxisAlignment.center,
         children: [
           if (logo != null)
             pw.Container(
-              width: 44,
-              height: 44,
+              width: 42,
+              height: 42,
               margin: const pw.EdgeInsets.only(right: 12),
               child: pw.Image(logo, fit: pw.BoxFit.contain),
             )
@@ -587,14 +946,14 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
               margin: const pw.EdgeInsets.only(right: 12),
               decoration: pw.BoxDecoration(
                 color: _pdfBrand,
-                borderRadius: pw.BorderRadius.circular(6),
+                borderRadius: pw.BorderRadius.circular(5),
               ),
               child: pw.Center(
                 child: pw.Text(
-                  (appName.isNotEmpty ? appName : 'S').trim()[0].toUpperCase(),
+                  orgTitle.trim()[0].toUpperCase(),
                   style: pw.TextStyle(
                     color: PdfColors.white,
-                    fontSize: 18,
+                    fontSize: 17,
                     fontWeight: pw.FontWeight.bold,
                   ),
                 ),
@@ -605,20 +964,19 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
                 pw.Text(
-                  'CUSTOMER SERVICE REPORT',
+                  orgTitle,
                   style: pw.TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
                     fontWeight: pw.FontWeight.bold,
-                    color: _pdfBrand,
-                    letterSpacing: 0.5,
+                    color: PdfColors.grey900,
                   ),
                 ),
                 pw.SizedBox(height: 2),
                 pw.Text(
-                  appName.isNotEmpty ? appName : 'ServNex Service Management',
+                  'Official Customer Service Report',
                   style: const pw.TextStyle(
-                    fontSize: 9.5,
-                    color: PdfColors.grey800,
+                    fontSize: 8.5,
+                    color: PdfColors.grey600,
                   ),
                 ),
               ],
@@ -627,35 +985,139 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
           pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.end,
             children: [
-              pw.Container(
-                padding: const pw.EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 3,
-                ),
-                decoration: pw.BoxDecoration(
-                  color: PdfColor.fromHex('#F1F5F9'),
-                  borderRadius: pw.BorderRadius.circular(4),
-                  border: pw.Border.all(color: PdfColors.grey300, width: 0.5),
-                ),
-                child: pw.Text(
-                  'SERVICE DOSSIER',
-                  style: pw.TextStyle(
-                    fontSize: 7.5,
-                    fontWeight: pw.FontWeight.bold,
-                    color: _pdfBrand,
-                    letterSpacing: 0.5,
-                  ),
+              pw.Text(
+                'CUSTOMER SERVICE REPORT',
+                style: pw.TextStyle(
+                  fontSize: 11,
+                  fontWeight: pw.FontWeight.bold,
+                  color: _pdfBrand,
+                  letterSpacing: 0.4,
                 ),
               ),
-              pw.SizedBox(height: 3),
+              pw.SizedBox(height: 2),
               pw.Text(
                 'Generated: $generatedAt',
                 style: const pw.TextStyle(
                   fontSize: 7.5,
+                  color: PdfColors.grey700,
+                ),
+              ),
+              pw.SizedBox(height: 1),
+              pw.Text(
+                '$recordCount ${recordCount == 1 ? 'Ticket' : 'Tickets'} Included',
+                style: pw.TextStyle(
+                  fontSize: 7.5,
+                  fontWeight: pw.FontWeight.bold,
                   color: PdfColors.grey600,
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  pw.Widget _pdfCustomerInfoSection(List<Map<String, dynamic>> records) {
+    final first = records.first;
+    final customerName = _fmt(
+      amcCustomerData?['name'] ?? first['customerName'] ?? first['name'],
+    );
+    final customerId = _fmt(
+      amcCustomerData?['Id'] ?? first['id'] ?? first['customerId'],
+    );
+    final phone = _fmt(
+      amcCustomerData?['Phone Number'] ??
+          first['mobileNumber'] ??
+          first['Phone Number'] ??
+          first['phone'],
+    );
+    final email = _fmt(amcCustomerData?['email']);
+    final address = _fmt(first['address']);
+    final accountType =
+        amcCustomerData != null ? 'Registered AMC Customer' : 'Service Customer';
+
+    return pw.Container(
+      decoration: pw.BoxDecoration(
+        color: PdfColors.white,
+        borderRadius: pw.BorderRadius.circular(5),
+        border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: pw.BoxDecoration(
+              color: PdfColor.fromHex('#F8FAFC'),
+              border: const pw.Border(
+                bottom: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
+              ),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text(
+                  'CUSTOMER INFORMATION',
+                  style: pw.TextStyle(
+                    fontSize: 8.2,
+                    fontWeight: pw.FontWeight.bold,
+                    color: _pdfBrand,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+                pw.Text(
+                  accountType,
+                  style: const pw.TextStyle(
+                    fontSize: 7.5,
+                    color: PdfColors.grey600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          pw.Padding(
+            padding: const pw.EdgeInsets.all(10),
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      _pdfKeyValueRow(
+                        'Customer Name',
+                        customerName,
+                        isHighlight: true,
+                        labelWidth: 74,
+                      ),
+                      _pdfKeyValueRow(
+                        'Customer ID',
+                        customerId,
+                        labelWidth: 74,
+                      ),
+                      if (email != 'N/A')
+                        _pdfKeyValueRow('Email', email, labelWidth: 74),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(width: 14),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      _pdfKeyValueRow('Phone Number', phone, labelWidth: 74),
+                      _pdfKeyValueRow(
+                        'Service Address',
+                        address,
+                        labelWidth: 74,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -683,12 +1145,16 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
             ),
           ),
           pw.Text(
-            'Page ${ctx.pageNumber} of ${ctx.pagesCount}',
+            'Official Service Report — Confidential',
             style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
           ),
           pw.Text(
-            'Confidential — internal & customer record',
-            style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+            'Page ${ctx.pageNumber} of ${ctx.pagesCount}',
+            style: pw.TextStyle(
+              fontSize: 7.5,
+              fontWeight: pw.FontWeight.bold,
+              color: PdfColors.grey700,
+            ),
           ),
         ],
       ),
@@ -1027,172 +1493,196 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
 
     return pw.Container(
       width: double.infinity,
-      padding: const pw.EdgeInsets.all(12),
       decoration: pw.BoxDecoration(
         color: PdfColors.white,
-        borderRadius: pw.BorderRadius.circular(6),
+        borderRadius: pw.BorderRadius.circular(5),
         border: pw.Border.all(color: PdfColors.grey300, width: 0.6),
       ),
       child: pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          // Card Header Bar
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.center,
-            children: [
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.center,
-                children: [
-                  pw.Text(
-                    'TICKET #${_fmt(r['bookingId'])}',
-                    style: pw.TextStyle(
-                      fontSize: 10,
-                      fontWeight: pw.FontWeight.bold,
-                      color: _pdfBrand,
-                      letterSpacing: 0.3,
-                    ),
-                  ),
-                  pw.SizedBox(width: 8),
-                  pw.Text(
-                    'Record $index of $total',
-                    style: const pw.TextStyle(
-                      fontSize: 8,
-                      color: PdfColors.grey600,
-                    ),
-                  ),
-                  if (createdDate.isNotEmpty) ...[
+          // Tinted Card Header Bar
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: pw.BoxDecoration(
+              color: PdfColor.fromHex('#F8FAFC'),
+              border: const pw.Border(
+                bottom: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
+              ),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                  children: [
                     pw.Text(
-                      ' · ',
-                      style: const pw.TextStyle(
-                        fontSize: 8,
-                        color: PdfColors.grey500,
+                      'TICKET #${_fmt(r['bookingId'])}',
+                      style: pw.TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: _pdfBrand,
+                        letterSpacing: 0.3,
                       ),
                     ),
+                    pw.SizedBox(width: 8),
                     pw.Text(
-                      'Created: $createdDate',
+                      'Record $index of $total',
                       style: const pw.TextStyle(
-                        fontSize: 8,
+                        fontSize: 7.8,
                         color: PdfColors.grey600,
                       ),
                     ),
-                  ],
-                ],
-              ),
-              _pdfStatusBadge(status, fontSize: 7.5, px: 8, py: 3),
-            ],
-          ),
-
-          pw.Container(
-            height: 0.5,
-            color: PdfColors.grey200,
-            margin: const pw.EdgeInsets.symmetric(vertical: 8),
-          ),
-
-          // Two-Column Details
-          pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              // Left Column: Customer & Device Details
-              pw.Expanded(
-                flex: 1,
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    _pdfSectionTitle('Customer Information'),
-                    _pdfKeyValueRow(
-                      'Customer ID',
-                      _fmt(r['id'] ?? r['customerId']),
-                    ),
-                    _pdfKeyValueRow(
-                      'Name',
-                      _fmt(r['customerName'] ?? r['name']),
-                      isHighlight: true,
-                    ),
-                    _pdfKeyValueRow(
-                      'Phone Number',
-                      _fmt(
-                        r['mobileNumber'] ?? r['Phone Number'] ?? r['phone'],
+                    if (createdDate.isNotEmpty) ...[
+                      pw.Text(
+                        ' · ',
+                        style: const pw.TextStyle(
+                          fontSize: 7.8,
+                          color: PdfColors.grey500,
+                        ),
                       ),
-                    ),
-                    _pdfKeyValueRow('Booking ID', _fmt(r['bookingId'])),
-                    pw.SizedBox(height: 6),
-                    _pdfSectionTitle('Device Information'),
-                    _pdfKeyValueRow('Brand', _fmt(r['deviceBrand'])),
-                    _pdfKeyValueRow('Type / Model', _fmtDeviceModel(r)),
-                    _pdfKeyValueRow('Condition', _fmt(r['deviceCondition'])),
-                    if (issue.isNotEmpty)
-                      _pdfKeyValueRow('Reported Issue', issue),
+                      pw.Text(
+                        'Created: $createdDate',
+                        style: const pw.TextStyle(
+                          fontSize: 7.8,
+                          color: PdfColors.grey600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
-              ),
-
-              pw.SizedBox(width: 14),
-
-              // Right Column: Service & Assignment
-              pw.Expanded(
-                flex: 1,
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    _pdfSectionTitle('Service & Assignment'),
-                    _pdfKeyValueRow('Assigned Eng.', engineer),
-                    if (helperName.isNotEmpty)
-                      _pdfKeyValueRow('Helper Eng.', helperName),
-                    _pdfKeyValueRow(
-                      'Billing Amount',
-                      _fmtAmount(r['amount']),
-                      isHighlight: true,
-                    ),
-                    _pdfKeyValueRow('Address', _fmt(r['address'])),
-                    if (customerDecision.isNotEmpty &&
-                        customerDecision.toLowerCase() != 'null' &&
-                        customerDecision.toLowerCase() != 'n/a')
-                      _pdfKeyValueRow('Customer Decision', customerDecision),
-                  ],
-                ),
-              ),
-            ],
-          ),
-
-          // Optional Notes / Cancellation Reason Callout
-          if (notes.isNotEmpty) ...[
-            pw.SizedBox(height: 8),
-            pw.Container(
-              width: double.infinity,
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 5,
-              ),
-              decoration: pw.BoxDecoration(
-                color: PdfColor.fromHex('#F8FAFC'),
-                borderRadius: pw.BorderRadius.circular(4),
-                border: pw.Border.all(color: PdfColors.grey300, width: 0.5),
-              ),
-              child: pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text(
-                    'Notes / Details: ',
-                    style: pw.TextStyle(
-                      fontSize: 7.5,
-                      fontWeight: pw.FontWeight.bold,
-                      color: PdfColors.grey700,
-                    ),
-                  ),
-                  pw.Expanded(
-                    child: pw.Text(
-                      notes,
-                      style: const pw.TextStyle(
-                        fontSize: 7.5,
-                        color: PdfColors.grey800,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                _pdfStatusBadge(status, fontSize: 7.2, px: 8, py: 2.5),
+              ],
             ),
-          ],
+          ),
+
+          // Body
+          pw.Padding(
+            padding: const pw.EdgeInsets.all(12),
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    // Left Column: Customer & Device Details
+                    pw.Expanded(
+                      flex: 1,
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          _pdfSectionTitle('Customer & Ticket Reference'),
+                          _pdfKeyValueRow(
+                            'Customer ID',
+                            _fmt(r['id'] ?? r['customerId']),
+                          ),
+                          _pdfKeyValueRow(
+                            'Name',
+                            _fmt(r['customerName'] ?? r['name']),
+                            isHighlight: true,
+                          ),
+                          _pdfKeyValueRow(
+                            'Phone Number',
+                            _fmt(
+                              r['mobileNumber'] ??
+                                  r['Phone Number'] ??
+                                  r['phone'],
+                            ),
+                          ),
+                          _pdfKeyValueRow('Booking ID', _fmt(r['bookingId'])),
+                          pw.SizedBox(height: 6),
+                          _pdfSectionTitle('Device Information'),
+                          _pdfKeyValueRow('Brand', _fmt(r['deviceBrand'])),
+                          _pdfKeyValueRow('Type / Model', _fmtDeviceModel(r)),
+                          _pdfKeyValueRow(
+                            'Condition',
+                            _fmt(r['deviceCondition']),
+                          ),
+                          if (issue.isNotEmpty)
+                            _pdfKeyValueRow('Reported Issue', issue),
+                        ],
+                      ),
+                    ),
+
+                    pw.SizedBox(width: 14),
+
+                    // Right Column: Service & Assignment
+                    pw.Expanded(
+                      flex: 1,
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          _pdfSectionTitle('Service & Assignment'),
+                          _pdfKeyValueRow('Assigned Eng.', engineer),
+                          if (helperName.isNotEmpty)
+                            _pdfKeyValueRow('Helper Eng.', helperName),
+                          _pdfKeyValueRow(
+                            'Billing Amount',
+                            _fmtAmount(r['amount']),
+                            isHighlight: true,
+                          ),
+                          _pdfKeyValueRow(
+                            'Service Address',
+                            _fmt(r['address']),
+                          ),
+                          if (customerDecision.isNotEmpty &&
+                              customerDecision.toLowerCase() != 'null' &&
+                              customerDecision.toLowerCase() != 'n/a')
+                            _pdfKeyValueRow(
+                              'Customer Decision',
+                              customerDecision,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                // Optional Notes / Cancellation Reason Callout
+                if (notes.isNotEmpty) ...[
+                  pw.SizedBox(height: 8),
+                  pw.Container(
+                    width: double.infinity,
+                    padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: pw.BoxDecoration(
+                      color: PdfColor.fromHex('#F8FAFC'),
+                      borderRadius: pw.BorderRadius.circular(4),
+                      border: pw.Border.all(
+                        color: PdfColors.grey300,
+                        width: 0.5,
+                      ),
+                    ),
+                    child: pw.Row(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          'Notes / Details: ',
+                          style: pw.TextStyle(
+                            fontSize: 7.5,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.grey700,
+                          ),
+                        ),
+                        pw.Expanded(
+                          child: pw.Text(
+                            notes,
+                            style: const pw.TextStyle(
+                              fontSize: 7.5,
+                              color: PdfColors.grey800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1463,8 +1953,12 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
           Container(
             decoration: BoxDecoration(
               color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _showSuggestions
+                    ? _brand.withValues(alpha: 0.5)
+                    : const Color(0xFFE2E8F0),
+              ),
             ),
             child: Row(
               children: [
@@ -1474,11 +1968,12 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
                     focusNode: _searchFocusNode,
                     style: const TextStyle(
                       fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
                       color: Color(0xFF0F172A),
                     ),
                     decoration: const InputDecoration(
-                      hintText: 'Enter Customer ID, Phone, or Booking ID...',
+                      hintText:
+                          'Search by Name, Customer ID, Phone, or Booking ID...',
                       hintStyle: TextStyle(
                         color: Color(0xFF94A3B8),
                         fontSize: 13,
@@ -1495,7 +1990,16 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
                         vertical: 12,
                       ),
                     ),
-                    onSubmitted: (v) => _fetchData(v.trim()),
+                    onChanged: (value) {
+                      if (!_suggestionsLoaded && !_loadingSuggestions) {
+                        _loadSuggestionIndex();
+                      }
+                      setState(() => _updateFilteredSuggestions(value));
+                    },
+                    onSubmitted: (v) {
+                      setState(() => _showSuggestions = false);
+                      _fetchData(v.trim());
+                    },
                   ),
                 ),
                 if (_controller.text.isNotEmpty)
@@ -1508,6 +2012,9 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
                     onPressed: () {
                       _controller.clear();
                       setState(() {
+                        _showSuggestions = false;
+                        _filteredSuggestions = [];
+                        amcCustomerData = null;
                         resultData = null;
                         multipleResults = null;
                       });
@@ -1516,6 +2023,7 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
               ],
             ),
           ),
+          if (_showSuggestions) _buildSuggestionsDropdown(),
           const SizedBox(height: 12),
           // Quick-search chips
           Wrap(
@@ -1523,19 +2031,21 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
             runSpacing: 6,
             children: [
               'Customer ID',
+              'Customer Name',
               'Phone Number',
               'Booking ID',
             ].map((label) => _searchChip(label)).toList(),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           // Search button
           SizedBox(
             width: double.infinity,
-            height: 46,
+            height: 44,
             child: ElevatedButton.icon(
               onPressed: _loading
                   ? null
                   : () {
+                      setState(() => _showSuggestions = false);
                       _searchFocusNode.unfocus();
                       _fetchData(_controller.text.trim());
                     },
@@ -1578,153 +2088,89 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
         (amcCustomerData!['name'] ?? amcCustomerData!['Id'] ?? 'AMC Customer')
             .toString();
     final amcId = (amcCustomerData!['Id'] ?? 'AMC Customer').toString();
-    final phone = (amcCustomerData!['Phone Number'] ?? 'N/A').toString();
-    final email = (amcCustomerData!['email'] ?? 'N/A').toString();
+    final phone = _fmt(amcCustomerData!['Phone Number']);
+    final email = _fmt(amcCustomerData!['email']);
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: primaryColor.withValues(alpha: 0.3),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: primaryColor.withValues(alpha: 0.06),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _brand.withValues(alpha: 0.25)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      primaryColor,
-                      primaryColor.withValues(alpha: 0.75),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: primaryColor.withValues(alpha: 0.2),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Center(
-                  child: Text(
-                    name.isNotEmpty ? name[0].toUpperCase() : 'C',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            name,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0F172A),
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: primaryColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            amcId,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: primaryColor,
-                            ),
-                          ),
-                        ),
-                      ],
+                    Text(
+                      name,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
                     ),
                     const SizedBox(height: 2),
-                    const Row(
-                      children: [
-                        Icon(
-                          Icons.check_circle_rounded,
-                          size: 12,
-                          color: Color(0xFF10B981),
-                        ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Registered AMC Customer',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF059669),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Divider(height: 1, color: Color(0xFFE2E8F0)),
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.phone_android_rounded,
-                      size: 14,
-                      color: Color(0xFF64748B),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      phone,
-                      style: const TextStyle(
-                        fontSize: 12,
+                    const Text(
+                      'Registered AMC Customer',
+                      style: TextStyle(
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF0F172A),
+                        color: Color(0xFF059669),
                       ),
                     ),
                   ],
                 ),
               ),
-              Expanded(
-                child: Row(
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: _brandLight,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  amcId,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: _brand,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 16, color: Color(0xFFF1F5F9)),
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.phone_outlined,
+                    size: 14,
+                    color: Color(0xFF64748B),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    phone,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF334155),
+                    ),
+                  ),
+                ],
+              ),
+              if (email != 'N/A')
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     const Icon(
                       Icons.email_outlined,
@@ -1732,20 +2178,16 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
                       color: Color(0xFF64748B),
                     ),
                     const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        email,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF0F172A),
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      email,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF475569),
                       ),
                     ),
                   ],
                 ),
-              ),
             ],
           ),
         ],
@@ -2050,52 +2492,52 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     required bool isSelected,
     VoidCallback? onTap,
   }) {
-    final status = record['adminStatus']?.toString();
+    final status = _fmt(record['adminStatus'] ?? record['status']);
     final statusColor = _getStatusColor(status);
+    final customerName = _fmt(record['customerName'] ?? record['name']);
+    final customerId = _fmt(record['id'] ?? record['customerId']);
+    final ticketId = _fmt(record['bookingId']);
+    final mobile = _fmt(record['mobileNumber'] ?? record['phone']);
+    final deviceBrandType = _fmtBrandAndType(record);
+    final condition = _fmt(record['deviceCondition']);
+    final deviceSummary = condition != 'N/A' && deviceBrandType != 'N/A'
+        ? '$deviceBrandType · $condition'
+        : (deviceBrandType != 'N/A' ? deviceBrandType : condition);
+    final engineer = _fmtEngineer(record);
+    final helper = _extractHelperName(record);
+    final engineerDisplay =
+        helper.isNotEmpty ? '$engineer (Helper: $helper)' : engineer;
+    final amount = _fmtAmount(record['amount']);
+    final address = _fmt(record['address']);
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
+      duration: const Duration(milliseconds: 180),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isSelected && isSelectable
-              ? _brand.withValues(alpha: 0.4)
-              : const Color(0xFFDDE4F0),
-          width: isSelected && isSelectable ? 1.5 : 1,
+              ? _brand
+              : const Color(0xFFE2E8F0),
+          width: isSelected && isSelectable ? 1.4 : 1,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: isSelected && isSelectable
-                ? _brand.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.04),
-            blurRadius: isSelected ? 12 : 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
       ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Column(
-          children: [
-            // Card header
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              decoration: BoxDecoration(
-                color: isSelected && isSelectable
-                    ? _brand.withValues(alpha: 0.04)
-                    : const Color(0xFFF8FAFD),
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(16),
-                ),
-              ),
-              child: Row(
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header: Checkbox (if selectable), Customer Name + Ticket/Customer ID, Status badge
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (isSelectable) ...[
                     SizedBox(
-                      width: 24,
-                      height: 24,
+                      width: 22,
+                      height: 22,
                       child: Checkbox(
                         value: isSelected,
                         onChanged: (_) => onTap?.call(),
@@ -2106,256 +2548,183 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                   ],
-                  // Avatar
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: _brand.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Center(
-                      child: Text(
-                        (_fmt(record['customerName']).isNotEmpty &&
-                                _fmt(record['customerName']) != 'N/A')
-                            ? _fmt(record['customerName'])[0].toUpperCase()
-                            : '?',
-                        style: TextStyle(
-                          color: _brand,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _fmt(record['customerName']),
-                          style: TextStyle(
+                          customerName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: _brand,
-                            letterSpacing: -0.2,
+                            color: Color(0xFF0F172A),
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          'Booking: ${_fmt(record['bookingId'])}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFF8A9BB8),
-                            fontWeight: FontWeight.w500,
-                          ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 2,
+                          children: [
+                            Text(
+                              'Ticket: $ticketId',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: _brand,
+                              ),
+                            ),
+                            Text(
+                              'ID: $customerId',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
+                      horizontal: 9,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: statusColor.withValues(alpha: 0.3),
-                        width: 1,
-                      ),
+                      color: statusColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      status ?? 'N/A',
+                      status,
                       style: TextStyle(
                         color: statusColor,
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
                 ],
               ),
-            ),
-
-            // Details grid
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
+              const Divider(height: 18, color: Color(0xFFF1F5F9)),
+              // Compact structured details
+              _compactInfoRow(
+                icon: Icons.devices_outlined,
+                label: 'Device',
+                value: deviceSummary,
+              ),
+              const SizedBox(height: 6),
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _detailTile(
-                          'Customer ID',
-                          _fmt(record['id']),
-                          icon: Icons.badge_outlined,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _detailTile(
-                          'Mobile',
-                          _fmt(record['mobileNumber']),
-                          icon: Icons.phone_outlined,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _detailTile(
-                          'Device Brand',
-                          _fmt(record['deviceBrand']),
-                          icon: Icons.devices_outlined,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _detailTile(
-                          'Device Type',
-                          _fmt(record['deviceType']),
-                          icon: Icons.phone_android_outlined,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _detailTile(
-                          'Condition',
-                          _fmt(record['deviceCondition']),
-                          icon: Icons.info_outline_rounded,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _detailTile(
-                          'Amount',
-                          _fmtAmount(record['amount']),
-                          icon: Icons.currency_rupee_rounded,
-                          emphasize: true,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if ((record['assignedEmployee'] != null &&
-                          record['assignedEmployee']
-                              .toString()
-                              .trim()
-                              .isNotEmpty &&
-                          record['assignedEmployee'].toString().trim() !=
-                              'Not Assigned') ||
-                      _extractHelperName(record).isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        if (record['assignedEmployee'] != null &&
-                            record['assignedEmployee']
-                                .toString()
-                                .trim()
-                                .isNotEmpty &&
-                            record['assignedEmployee'].toString().trim() !=
-                                'Not Assigned')
-                          Expanded(
-                            child: _detailTile(
-                              'Assigned',
-                              _fmt(record['assignedEmployee']),
-                              icon: Icons.person_outline_rounded,
-                            ),
-                          ),
-                        if ((record['assignedEmployee'] != null &&
-                                record['assignedEmployee']
-                                    .toString()
-                                    .trim()
-                                    .isNotEmpty &&
-                                record['assignedEmployee'].toString().trim() !=
-                                    'Not Assigned') &&
-                            _extractHelperName(record).isNotEmpty)
-                          const SizedBox(width: 10),
-                        if (_extractHelperName(record).isNotEmpty)
-                          Expanded(
-                            child: _detailTile(
-                              'Helper',
-                              _extractHelperName(record),
-                              icon: Icons.handshake_outlined,
-                            ),
-                          ),
-                      ],
+                  Expanded(
+                    child: _compactInfoRow(
+                      icon: Icons.engineering_outlined,
+                      label: 'Engineer',
+                      value: engineerDisplay,
                     ),
-                  ],
-                  const SizedBox(height: 10),
-                  _detailTile(
-                    'Service Address',
-                    _fmt(record['address']),
-                    icon: Icons.location_on_outlined,
-                    fullWidth: true,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    amount,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: amount == 'N/A'
+                          ? const Color(0xFF64748B)
+                          : Colors.green.shade700,
+                    ),
                   ),
                 ],
               ),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _compactInfoRow(
+                      icon: Icons.location_on_outlined,
+                      label: 'Address',
+                      value: address,
+                      maxLines: 2,
+                    ),
+                  ),
+                  if (mobile != 'N/A') ...[
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.phone_outlined,
+                          size: 13,
+                          color: Color(0xFF64748B),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          mobile,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _detailTile(
-    String label,
-    String value, {
+  Widget _compactInfoRow({
     required IconData icon,
-    bool emphasize = false,
-    bool fullWidth = false,
+    required String label,
+    required String value,
+    int maxLines = 1,
   }) {
-    return Container(
-      width: fullWidth ? double.infinity : null,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF4F7FC),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 14, color: const Color(0xFF8A9BB8)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, size: 14, color: const Color(0xFF64748B)),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text.rich(
+            TextSpan(
               children: [
-                Text(
-                  label.toUpperCase(),
+                TextSpan(
+                  text: '$label: ',
                   style: const TextStyle(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF8A9BB8),
-                    letterSpacing: 0.4,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF64748B),
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: emphasize ? FontWeight.w800 : FontWeight.w600,
-                    color: emphasize ? Colors.green.shade700 : _brand,
+                TextSpan(
+                  text: value,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF1E293B),
                   ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -2677,5 +3046,213 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
     if (n == 'pending' || n == 'open') return Colors.orange;
     if (n == 'in progress') return Colors.blue;
     return Colors.blueGrey;
+  }
+
+  Widget _buildSuggestionsDropdown() {
+    final query = _controller.text.trim();
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      constraints: const BoxConstraints(maxHeight: 240),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: _loadingSuggestions && _filteredSuggestions.isEmpty
+          ? const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 10),
+                  Text(
+                    'Loading customer suggestions...',
+                    style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+            )
+          : _filteredSuggestions.isEmpty
+          ? const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.search_off_rounded,
+                    size: 16,
+                    color: Color(0xFF94A3B8),
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'No matching customers found',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFF64748B),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : ListView.separated(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: _filteredSuggestions.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(height: 1, color: Color(0xFFF1F5F9)),
+              itemBuilder: (context, index) {
+                final s = _filteredSuggestions[index];
+                final matchedBooking = _matchedBookingId(s, query);
+                final idLabel = s.customerId.isNotEmpty
+                    ? s.customerId
+                    : 'No ID';
+
+                return InkWell(
+                  onTap: () => _selectSuggestion(s),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: _brandLight,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            s.isAmc
+                                ? Icons.verified_user_outlined
+                                : Icons.person_outline_rounded,
+                            size: 16,
+                            color: _brand,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                s.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                [
+                                  if (s.phone.isNotEmpty) s.phone,
+                                  if (matchedBooking != null)
+                                    'Ticket: $matchedBooking',
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xFF64748B),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: s.isAmc
+                                ? _brandLight
+                                : const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            idLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: s.isAmc ? _brand : const Color(0xFF475569),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}
+
+class _MutableCustomerSuggestion {
+  String customerId;
+  String name;
+  String phone;
+  bool isAmc;
+  final Set<String> bookingIds = {};
+
+  _MutableCustomerSuggestion({
+    required this.customerId,
+    required this.name,
+    required this.phone,
+    required this.isAmc,
+  });
+
+  _CustomerSuggestion toImmutable() => _CustomerSuggestion(
+    customerId: customerId,
+    name: name,
+    phone: phone,
+    bookingIds: bookingIds.toList(),
+    isAmc: isAmc,
+  );
+}
+
+class _CustomerSuggestion {
+  final String customerId;
+  final String name;
+  final String phone;
+  final List<String> bookingIds;
+  final bool isAmc;
+
+  const _CustomerSuggestion({
+    required this.customerId,
+    required this.name,
+    required this.phone,
+    required this.bookingIds,
+    required this.isAmc,
+  });
+
+  String get displayName =>
+      name.isNotEmpty ? name : (customerId.isNotEmpty ? customerId : 'Customer');
+
+  String get primarySearchKey {
+    if (customerId.isNotEmpty) return customerId;
+    if (phone.isNotEmpty) return phone;
+    if (bookingIds.isNotEmpty) return bookingIds.first;
+    return name;
   }
 }

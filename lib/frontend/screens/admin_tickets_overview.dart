@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 import 'package:intl/intl.dart';
 import 'dart:math';
 import 'package:subscription_rooks_app/frontend/screens/admin_assign_engineer_page.dart';
@@ -113,6 +114,172 @@ bool matchesTicketCategoryFilter(
   return true;
 }
 
+class _TicketStatusFlags {
+  final String engineerStatusRaw;
+  final String adminStatusRaw;
+  final String statusRaw;
+  final bool isCanceled;
+  final bool isAppointment;
+  final bool isCompleted;
+  final bool isNotAssigned;
+  final bool isAssigned;
+  final bool isInProgress;
+  final bool isOthers;
+
+  const _TicketStatusFlags({
+    required this.engineerStatusRaw,
+    required this.adminStatusRaw,
+    required this.statusRaw,
+    required this.isCanceled,
+    required this.isAppointment,
+    required this.isCompleted,
+    required this.isNotAssigned,
+    required this.isAssigned,
+    required this.isInProgress,
+    required this.isOthers,
+  });
+
+  bool get isCurrentActive => !isCanceled && !isCompleted;
+
+  factory _TicketStatusFlags.fromData(Map<String, dynamic> data) {
+    String readStr(List<String> keys) {
+      for (final k in keys) {
+        final v = (data[k] ?? '').toString().trim();
+        if (v.isNotEmpty && v.toLowerCase() != 'n/a') {
+          return v.toLowerCase();
+        }
+      }
+      return '';
+    }
+
+    final engineerStatusRaw = readStr(['engineerStatus', 'statusDescription']);
+    final adminStatusRaw = readStr(['adminStatus']);
+    final statusRaw = readStr(['status']);
+    final customerStatusRaw = (data['customerStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final customerDecisionRaw = (data['Customer_decision'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final reasonCancelRaw = (data['Reason_cancel'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final cancellationReasonRaw = (data['cancellationReason'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+
+    final isCanceled =
+        adminStatusRaw == 'canceled' ||
+        adminStatusRaw == 'cancelled' ||
+        adminStatusRaw.contains('cancel') ||
+        statusRaw == 'canceled' ||
+        statusRaw == 'cancelled' ||
+        statusRaw.contains('cancel') ||
+        engineerStatusRaw == 'canceled' ||
+        engineerStatusRaw == 'cancelled' ||
+        engineerStatusRaw.contains('cancel') ||
+        customerStatusRaw == 'canceled' ||
+        customerStatusRaw == 'cancelled' ||
+        customerStatusRaw.contains('cancel') ||
+        customerDecisionRaw.contains('cancel') ||
+        reasonCancelRaw.isNotEmpty ||
+        cancellationReasonRaw.isNotEmpty ||
+        data['cancelledAt'] != null ||
+        data['isCancelled'] == true ||
+        data['isCanceled'] == true;
+
+    final isAppointment = adminStatusRaw == 'appointment' && !isCanceled;
+    final isCompleted =
+        (engineerStatusRaw.contains('complete') ||
+            adminStatusRaw.contains('complete') ||
+            statusRaw.contains('complete') ||
+            data['completedAt'] != null ||
+            data['orderDelivered'] == true ||
+            adminStatusRaw == 'delivered' ||
+            engineerStatusRaw == 'delivered') &&
+        !isCanceled;
+    final isNotAssigned =
+        (adminStatusRaw == 'not assigned' ||
+            adminStatusRaw == 'unassigned' ||
+            engineerStatusRaw == 'not assigned' ||
+            engineerStatusRaw == 'unassigned' ||
+            (adminStatusRaw.isEmpty && engineerStatusRaw.isEmpty)) &&
+        !isCanceled &&
+        !isCompleted;
+    final isAssigned =
+        (engineerStatusRaw == 'assigned' ||
+            (adminStatusRaw == 'assigned' && engineerStatusRaw.isEmpty)) &&
+        !isCanceled &&
+        !isCompleted;
+    final isInProgress =
+        (engineerStatusRaw == 'in progress' ||
+            engineerStatusRaw == 'inprogress' ||
+            engineerStatusRaw == 'in_progress' ||
+            engineerStatusRaw == 'in-progress' ||
+            engineerStatusRaw == 'work in progress' ||
+            engineerStatusRaw == 'wip' ||
+            adminStatusRaw == 'in progress') &&
+        !isCanceled &&
+        !isCompleted;
+    final isOthers =
+        (engineerStatusRaw == 'pending for approval' ||
+            engineerStatusRaw == 'pending for spares' ||
+            engineerStatusRaw == 'under observation' ||
+            isAppointment) &&
+        !isCanceled &&
+        !isCompleted;
+
+    return _TicketStatusFlags(
+      engineerStatusRaw: engineerStatusRaw,
+      adminStatusRaw: adminStatusRaw,
+      statusRaw: statusRaw,
+      isCanceled: isCanceled,
+      isAppointment: isAppointment,
+      isCompleted: isCompleted,
+      isNotAssigned: isNotAssigned,
+      isAssigned: isAssigned,
+      isInProgress: isInProgress,
+      isOthers: isOthers,
+    );
+  }
+}
+
+/// Returns true if the ticket represents a current/active (non-completed,
+/// non-cancelled) ticket that should appear at the top of All Tickets.
+bool isCurrentActiveTicket(Map<String, dynamic> data) {
+  return _TicketStatusFlags.fromData(data).isCurrentActive;
+}
+
+/// Comparator that orders current/active tickets first, then terminal tickets
+/// (Completed / Delivered / Cancelled), preserving descending ticket ID order
+/// within each group.
+int compareTicketsCurrentFirst(
+  Map<String, dynamic> dataA,
+  String docIdA,
+  Map<String, dynamic> dataB,
+  String docIdB,
+) {
+  final rankA = isCurrentActiveTicket(dataA) ? 0 : 1;
+  final rankB = isCurrentActiveTicket(dataB) ? 0 : 1;
+  if (rankA != rankB) {
+    return rankA.compareTo(rankB);
+  }
+
+  final keyA =
+      (dataA['bookingId'] ?? dataA['ticketId'] ?? docIdA).toString().trim();
+  final keyB =
+      (dataB['bookingId'] ?? dataB['ticketId'] ?? docIdB).toString().trim();
+  final idCmp = keyB.compareTo(keyA);
+  if (idCmp != 0) {
+    return idCmp;
+  }
+  return docIdB.compareTo(docIdA);
+}
+
 /// Evaluates whether a ticket matches the selected status filter chip.
 bool matchesTicketStatusFilter(
   Map<String, dynamic> data,
@@ -123,97 +290,27 @@ bool matchesTicketStatusFilter(
     return true;
   }
 
-  String readStr(List<String> keys) {
-    for (final k in keys) {
-      final v = (data[k] ?? '').toString().trim();
-      if (v.isNotEmpty && v.toLowerCase() != 'n/a') {
-        return v.toLowerCase();
-      }
-    }
-    return '';
-  }
-
-  final engineerStatusRaw = readStr(['engineerStatus', 'statusDescription']);
-  final adminStatusRaw = readStr(['adminStatus']);
-  final statusRaw = readStr(['status']);
-  final customerStatusRaw = (data['customerStatus'] ?? '')
-      .toString()
-      .toLowerCase()
-      .trim();
-  final customerDecisionRaw = (data['Customer_decision'] ?? '')
-      .toString()
-      .toLowerCase()
-      .trim();
-  final reasonCancelRaw = (data['Reason_cancel'] ?? '')
-      .toString()
-      .toLowerCase()
-      .trim();
-  final cancellationReasonRaw = (data['cancellationReason'] ?? '')
-      .toString()
-      .toLowerCase()
-      .trim();
-
-  final isCanceled =
-      adminStatusRaw == 'canceled' ||
-      adminStatusRaw == 'cancelled' ||
-      adminStatusRaw.contains('cancel') ||
-      statusRaw == 'canceled' ||
-      statusRaw == 'cancelled' ||
-      statusRaw.contains('cancel') ||
-      engineerStatusRaw == 'canceled' ||
-      engineerStatusRaw == 'cancelled' ||
-      engineerStatusRaw.contains('cancel') ||
-      customerStatusRaw == 'canceled' ||
-      customerStatusRaw == 'cancelled' ||
-      customerStatusRaw.contains('cancel') ||
-      customerDecisionRaw.contains('cancel') ||
-      reasonCancelRaw.isNotEmpty ||
-      cancellationReasonRaw.isNotEmpty ||
-      data['cancelledAt'] != null ||
-      data['isCancelled'] == true ||
-      data['isCanceled'] == true;
-
-  final isAppointment = adminStatusRaw == 'appointment' && !isCanceled;
-  final isCompleted =
-      (engineerStatusRaw.contains('complete') ||
-          data['completedAt'] != null ||
-          data['orderDelivered'] == true ||
-          adminStatusRaw == 'delivered') &&
-      !isCanceled;
-  final isNotAssigned =
-      (adminStatusRaw == 'not assigned' ||
-          adminStatusRaw == 'unassigned' ||
-          engineerStatusRaw == 'not assigned' ||
-          engineerStatusRaw == 'unassigned' ||
-          (adminStatusRaw.isEmpty && engineerStatusRaw.isEmpty)) &&
-      !isCanceled &&
-      !isCompleted;
-  final isAssigned =
-      (engineerStatusRaw == 'assigned' ||
-          (adminStatusRaw == 'assigned' && engineerStatusRaw.isEmpty)) &&
-      !isCanceled &&
-      !isCompleted;
-  final isOthers =
-      (engineerStatusRaw == 'pending for approval' ||
-          engineerStatusRaw == 'pending for spares' ||
-          engineerStatusRaw == 'under observation' ||
-          isAppointment) &&
-      !isCanceled &&
-      !isCompleted;
+  final flags = _TicketStatusFlags.fromData(data);
 
   if (normFilter == 'canceled' || normFilter == 'cancelled') {
-    return isCanceled;
+    return flags.isCanceled;
   }
-  if (normFilter == 'assigned') return isAssigned;
-  if (normFilter == 'completed') return isCompleted;
+  if (normFilter == 'assigned') return flags.isAssigned;
+  if (normFilter == 'in progress' ||
+      normFilter == 'inprogress' ||
+      normFilter == 'in_progress' ||
+      normFilter == 'in-progress') {
+    return flags.isInProgress;
+  }
+  if (normFilter == 'completed') return flags.isCompleted;
   if (normFilter == 'not assigned' || normFilter == 'not assinged') {
-    return isNotAssigned;
+    return flags.isNotAssigned;
   }
   if (normFilter == 'open') {
-    return engineerStatusRaw == 'open' && !isCanceled;
+    return flags.engineerStatusRaw == 'open' && !flags.isCanceled;
   }
-  if (normFilter == 'appointment') return isAppointment;
-  if (normFilter == 'others') return isOthers;
+  if (normFilter == 'appointment') return flags.isAppointment;
+  if (normFilter == 'others') return flags.isOthers;
   return true;
 }
 
@@ -244,6 +341,8 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
   String selectedFilter = 'All';
   String ticketTypeFilter = 'All'; // 'All', 'Service', 'Product'
   int _currentPage = 1;
+  bool _activeExpanded = true;
+  bool _completedExpanded = false;
   bool _hasAutoOpenedNotificationTicket = false;
 
   @override
@@ -370,6 +469,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     final mediaQuery = MediaQuery.of(context);
     final screenWidth = mediaQuery.size.width;
     final screenHeight = mediaQuery.size.height;
+    final primaryColor = Theme.of(context).primaryColor;
 
     double getProportionalSize(double size) {
       final baseSize = screenWidth < screenHeight ? screenWidth : screenHeight;
@@ -377,124 +477,105 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     }
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0.5,
-        automaticallyImplyLeading: false,
-        titleSpacing: 0,
-        title: ResponsiveWrapper(
-          maxWidth: 960,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8.0),
-                child: CircleAvatar(
-                  backgroundColor: const Color(0xFFF1F5F9),
-                  child: IconButton(
-                    icon: const Icon(
-                      Icons.arrow_back_rounded,
-                      color: Color(0xFF0F172A),
-                      size: 18,
-                    ),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              const Text(
-                'All Tickets',
-                style: TextStyle(
-                  color: Color(0xFF0F172A),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 18,
-                  letterSpacing: -0.4,
-                ),
-              ),
-              const Spacer(),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const CreateTickets(
-                        statusFilter: '',
-                        customerId: '',
-                        customerName: '',
-                        mobileNumber: '',
-                        categoryName: '',
-                        loggedInName: '',
-                        name: '',
-                      ),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text(
-                  'Create Ticket',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                ),
-                style: TextButton.styleFrom(
-                  foregroundColor: Theme.of(context).primaryColor,
-                  backgroundColor: Theme.of(
-                    context,
-                  ).primaryColor.withValues(alpha: 0.1),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Stack(
-                alignment: Alignment.center,
-                children: [
-                  IconButton(
-                    icon: Icon(
-                      Icons.tune_rounded,
-                      color: selectedFilter != 'All'
-                          ? Theme.of(context).primaryColor
-                          : const Color(0xFF0F172A),
-                    ),
-                    onPressed: _showFilterDialog,
-                  ),
-                  if (selectedFilter != 'All')
-                    Positioned(
-                      top: 12,
-                      right: 12,
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).primaryColor,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+      backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
         child: ResponsiveWrapper(
           maxWidth: 960,
           child: Column(
             children: [
-              _buildTopDomainBanner(),
-              const SizedBox(height: 6),
-              _buildSearchBar(screenWidth, getProportionalSize),
-              const SizedBox(height: 8),
-              _buildTicketTypeSegmentedControl(),
-              const SizedBox(height: 8),
-              _buildQuickFilterChips(),
-              const SizedBox(height: 6),
+              // Clean white top header + search/filters + ticket-type tabs
+              Container(
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: InkWell(
+                        onTap: () => Navigator.pop(context),
+                        borderRadius: BorderRadius.circular(10),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            size: 18,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'All Tickets',
+                            style: TextStyle(
+                              color: Color(0xFF0F172A),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 24,
+                              letterSpacing: -0.5,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => const CreateTickets(
+                                  statusFilter: '',
+                                  customerId: '',
+                                  customerName: '',
+                                  mobileNumber: '',
+                                  categoryName: '',
+                                  loggedInName: '',
+                                  name: '',
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(
+                            Icons.add_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                          label: const Text(
+                            'Create Ticket',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              color: Colors.white,
+                            ),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryColor,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _buildSearchBar(screenWidth, getProportionalSize),
+                    const SizedBox(height: 12),
+                    _buildTicketTypeSegmentedControl(),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFE2E8F0)),
               Expanded(
                 child: _buildCustomerStreamBuilder(
                   screenWidth,
@@ -509,245 +590,62 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     );
   }
 
-  Widget _buildTopDomainBanner() {
-    final primaryColor = Theme.of(context).primaryColor;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: primaryColor.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: primaryColor.withValues(alpha: 0.18),
-            width: 1.2,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: primaryColor.withValues(alpha: 0.04),
-              blurRadius: 12,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: primaryColor.withValues(alpha: 0.12),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Icon(
-                Icons.assignment_rounded,
-                color: primaryColor,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Ticket Workspace',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
-                      letterSpacing: -0.3,
-                    ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    'Track, assign, and manage all customer tickets',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: primaryColor.withValues(alpha: 0.85),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildTicketTypeSegmentedControl() {
     final primaryColor = Theme.of(context).primaryColor;
     final options = [
-      {'label': 'All', 'value': 'All', 'icon': null},
-      {'label': 'Service', 'value': 'Service', 'icon': Icons.handyman_rounded},
-      {
-        'label': 'Product',
-        'value': 'Product',
-        'icon': Icons.inventory_2_rounded,
-      },
+      {'label': 'All types', 'value': 'All'},
+      {'label': 'Service', 'value': 'Service'},
+      {'label': 'Product', 'value': 'Product'},
     ];
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: const Color(0xFFE2E8F0).withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Row(
-          children: options.map((opt) {
-            final val = opt['value'] as String;
-            final isSelected = ticketTypeFilter == val;
-            final icon = opt['icon'] as IconData?;
-            final label = opt['label'] as String;
-
-            return Expanded(
-              child: GestureDetector(
-                onTap: () {
-                  setState(() {
-                    ticketTypeFilter = val;
-                    _currentPage = 1;
-                  });
-                  if (_listScrollController.hasClients) {
-                    _listScrollController.jumpTo(0);
-                  }
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isSelected ? Colors.white : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: isSelected
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.05),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (icon != null) ...[
-                        Icon(
-                          icon,
-                          size: 16,
-                          color: isSelected
-                              ? (val == 'Product'
-                                    ? const Color(0xFF059669)
-                                    : primaryColor)
-                              : const Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: isSelected
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                          color: isSelected
-                              ? const Color(0xFF0F172A)
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
-        ),
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-    );
-  }
+      child: Row(
+        children: options.map((opt) {
+          final val = opt['value']!;
+          final label = opt['label']!;
+          final isSelected = ticketTypeFilter == val;
 
-  Widget _buildQuickFilterChips() {
-    final primaryColor = Theme.of(context).primaryColor;
-    final filterOptions = [
-      'All',
-      'Not Assigned',
-      'Assigned',
-      'Completed',
-      'Cancelled',
-      'Others',
-    ];
-
-    return SizedBox(
-      height: 38,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        scrollDirection: Axis.horizontal,
-        itemCount: filterOptions.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final option = filterOptions[index];
-          final isSelected =
-              selectedFilter == option ||
-              (option == 'Cancelled' &&
-                  (selectedFilter == 'Canceled' ||
-                      selectedFilter == 'Cancelled'));
-
-          return GestureDetector(
-            onTap: () {
-              setState(() {
-                selectedFilter = option;
-                _currentPage = 1;
-              });
-              if (_listScrollController.hasClients) {
-                _listScrollController.jumpTo(0);
-              }
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: isSelected ? primaryColor : Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: isSelected ? primaryColor : const Color(0xFFE2E8F0),
+          return Expanded(
+            child: GestureDetector(
+              onTap: () {
+                setState(() {
+                  ticketTypeFilter = val;
+                  _currentPage = 1;
+                });
+                if (_listScrollController.hasClients) {
+                  _listScrollController.jumpTo(0);
+                }
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                decoration: BoxDecoration(
+                  color: isSelected ? primaryColor : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                          color: primaryColor.withValues(alpha: 0.25),
-                          blurRadius: 8,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.02),
-                          blurRadius: 4,
-                        ),
-                      ],
-              ),
-              child: Text(
-                option,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                  color: isSelected ? Colors.white : const Color(0xFF64748B),
+                alignment: Alignment.center,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    color: isSelected
+                        ? Colors.white
+                        : const Color(0xFF334155),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
           );
-        },
+        }).toList(),
       ),
     );
   }
@@ -757,75 +655,126 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     double Function(double) getProportionalSize,
   ) {
     final primaryColor = Theme.of(context).primaryColor;
+    final hasActiveFilter = selectedFilter != 'All';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Container(
-        height: 48,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.02),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            height: 44,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-          ],
-        ),
-        child: TextField(
-          controller: _searchController,
-          onChanged: (value) {
-            setState(() {
-              searchQuery = value.trim();
-              _currentPage = 1;
-            });
-            if (_listScrollController.hasClients) {
-              _listScrollController.jumpTo(0);
-            }
-          },
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: Color(0xFF0F172A),
+            child: TextField(
+              controller: _searchController,
+              onChanged: (value) {
+                setState(() {
+                  searchQuery = value.trim();
+                  _currentPage = 1;
+                });
+                if (_listScrollController.hasClients) {
+                  _listScrollController.jumpTo(0);
+                }
+              },
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF0F172A),
+              ),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(
+                  Icons.search_rounded,
+                  color: Color(0xFF64748B),
+                  size: 19,
+                ),
+                suffixIcon: _searchController.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(
+                          Icons.clear_rounded,
+                          size: 17,
+                          color: Color(0xFF94A3B8),
+                        ),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() {
+                            searchQuery = '';
+                            _currentPage = 1;
+                          });
+                          if (_listScrollController.hasClients) {
+                            _listScrollController.jumpTo(0);
+                          }
+                        },
+                      )
+                    : null,
+                hintText: 'Search ID, customer, or mobile',
+                hintStyle: const TextStyle(
+                  color: Color(0xFF94A3B8),
+                  fontWeight: FontWeight.w400,
+                  fontSize: 13,
+                ),
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+            ),
           ),
-          decoration: InputDecoration(
-            prefixIcon: Icon(
-              Icons.search_rounded,
-              color: primaryColor,
-              size: 20,
+        ),
+        const SizedBox(width: 10),
+        InkWell(
+          onTap: _showFilterDialog,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: hasActiveFilter
+                  ? primaryColor.withValues(alpha: 0.08)
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: hasActiveFilter
+                    ? primaryColor.withValues(alpha: 0.45)
+                    : const Color(0xFFE2E8F0),
+              ),
             ),
-            suffixIcon: _searchController.text.isNotEmpty
-                ? IconButton(
-                    icon: const Icon(
-                      Icons.clear_rounded,
-                      size: 18,
-                      color: Color(0xFF94A3B8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.tune_rounded,
+                  size: 17,
+                  color: hasActiveFilter
+                      ? primaryColor
+                      : const Color(0xFF0F172A),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Filters',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: hasActiveFilter
+                        ? primaryColor
+                        : const Color(0xFF0F172A),
+                  ),
+                ),
+                if (hasActiveFilter) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: primaryColor,
+                      shape: BoxShape.circle,
                     ),
-                    onPressed: () {
-                      _searchController.clear();
-                      setState(() {
-                        searchQuery = '';
-                        _currentPage = 1;
-                      });
-                      if (_listScrollController.hasClients) {
-                        _listScrollController.jumpTo(0);
-                      }
-                    },
-                  )
-                : null,
-            hintText: 'Search Booking ID, Customer, or Mobile...',
-            hintStyle: const TextStyle(
-              color: Color(0xFF94A3B8),
-              fontWeight: FontWeight.w500,
-              fontSize: 13,
+                  ),
+                ],
+              ],
             ),
-            border: InputBorder.none,
-            contentPadding: const EdgeInsets.symmetric(vertical: 14),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -1010,6 +959,9 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           setState(() {
                             selectedFilter = opt;
                             _currentPage = 1;
+                            if (opt == 'Completed') {
+                              _completedExpanded = true;
+                            }
                           });
                           if (_listScrollController.hasClients) {
                             _listScrollController.jumpTo(0);
@@ -1114,6 +1066,13 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           return matchesTicketStatusFilter(data, selectedFilter);
         }).toList();
 
+        // Prioritize current/active tickets at the top before Completed/Cancelled
+        filteredDocs.sort((a, b) {
+          final dataA = a.data() as Map<String, dynamic>? ?? const {};
+          final dataB = b.data() as Map<String, dynamic>? ?? const {};
+          return compareTicketsCurrentFirst(dataA, a.id, dataB, b.id);
+        });
+
         // Auto-open ticket details if navigated from a ticket notification
         final targetDeepLinkId =
             (widget.initialTicketId ?? widget.searchQuery ?? '').trim();
@@ -1180,207 +1139,337 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           );
         }
 
-        final totalCount = filteredDocs.length;
+        final List<DocumentSnapshot> activeDocs = [];
+        final List<DocumentSnapshot> completedDocs = [];
+        for (final doc in filteredDocs) {
+          final data = doc.data() as Map<String, dynamic>? ?? const {};
+          if (_TicketStatusFlags.fromData(data).isCompleted) {
+            completedDocs.add(doc);
+          } else {
+            activeDocs.add(doc);
+          }
+        }
+
+        final totalActiveCount = activeDocs.length;
         final pagination = computeTicketPagination(
-          totalCount: totalCount,
+          totalCount: totalActiveCount,
           requestedPage: _currentPage,
           pageSize: _pageSize,
         );
-        final pagedDocs = filteredDocs.sublist(
-          pagination.startIndex,
-          pagination.endIndex,
-        );
+        final pagedActiveDocs = totalActiveCount > 0
+            ? activeDocs.sublist(pagination.startIndex, pagination.endIndex)
+            : const <DocumentSnapshot>[];
+        final showCompletedExpanded =
+            _completedExpanded ||
+            (selectedFilter.toLowerCase().trim() == 'completed' &&
+                completedDocs.isNotEmpty);
 
-        return Column(
+        return ListView(
+          controller: _listScrollController,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          physics: const BouncingScrollPhysics(),
           children: [
-            Expanded(
-              child: ListView.separated(
-                controller: _listScrollController,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                physics: const BouncingScrollPhysics(),
-                itemCount: pagedDocs.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  final doc = pagedDocs[index];
-                  final data = doc.data() as Map<String, dynamic>?;
-                  if (data == null) return const SizedBox.shrink();
-
-                  final customer = customer_var.Customer(
-                    bookingId: getField(data, ['bookingId', 'ticketId'], doc.id),
-                    customerName: getField(data, [
-                      'customerName',
-                      'CustomerName',
-                    ]),
-                    deviceType: getField(data, ['deviceType', 'description']),
-                    deviceBrand: getField(data, ['deviceBrand']),
-                    deviceCondition: getField(data, ['deviceCondition']),
-                    message: getField(data, [
-                      'issueDescription',
-                      'message',
-                      'Message',
-                    ]),
-                    timestamp: parseTimestamp(
-                      data['timestamp'] ??
-                          data['createdAt'] ??
-                          data['updatedAt'],
+            _buildSectionHeader(
+              title: 'Active tickets',
+              count: totalActiveCount,
+              isExpanded: _activeExpanded,
+              onTap: () => setState(() => _activeExpanded = !_activeExpanded),
+            ),
+            if (_activeExpanded) ...[
+              const SizedBox(height: 10),
+              if (pagedActiveDocs.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Text(
+                    'No active tickets match the current filter.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
                     ),
-                    address: getField(data, ['address', 'Address']),
-                    mobileNumber: getField(data, [
-                      'mobileNumber',
-                      'MobileNumber',
-                    ]),
-                    jobType: getField(data, ['jobType', 'JobType']),
-                    amount: getField(data, ['amount', 'paymentDetails']),
-                    customerid: getField(data, [
-                      'customerid',
-                      'id',
-                      'Id',
-                      'customerId',
-                    ]),
-                    customerType: getField(data, [
-                      'customerType',
-                      'customer_type',
-                      'CustomerType',
-                    ]),
-                    customerFileUrl: getField(data, ['customerFileUrl']),
-                    fileName: getField(data, ['fileName']),
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else
+                ...List.generate(pagedActiveDocs.length, (index) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildTicketCardFromDoc(
+                      pagedActiveDocs[index],
+                      pagination.startIndex + index + 1,
+                      screenWidth,
+                      screenHeight,
+                      getProportionalSize,
+                    ),
                   );
-                  String statusRaw = getField(data, [
-                    'engineerStatus',
-                    'statusDescription',
-                  ], '');
-                  final bool inferredCompleted = statusRaw
-                      .toLowerCase()
-                      .contains('complete');
-                  final durationInfo = _buildDurationInfo(
-                    ticketData: data,
-                    isCompleted: inferredCompleted,
-                    createdTs: customer.timestamp,
-                  );
-                  final adminStatus = getField(data, [
-                    'adminStatus',
-                  ], '').toLowerCase().trim();
-                  final rawTicketStatus = getField(data, [
-                    'status',
-                  ], '').toLowerCase().trim();
-                  final engStatus = statusRaw.toLowerCase().trim();
-                  final custStatus = (data['customerStatus'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-                  final custDecision = (data['Customer_decision'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-                  final reasonCancel = (data['Reason_cancel'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-                  final cancellationReason = (data['cancellationReason'] ?? '')
-                      .toString()
-                      .toLowerCase()
-                      .trim();
-
-                  final isCanceled =
-                      adminStatus == 'canceled' ||
-                      adminStatus == 'cancelled' ||
-                      adminStatus.contains('cancel') ||
-                      rawTicketStatus == 'canceled' ||
-                      rawTicketStatus == 'cancelled' ||
-                      rawTicketStatus.contains('cancel') ||
-                      engStatus == 'canceled' ||
-                      engStatus == 'cancelled' ||
-                      engStatus.contains('cancel') ||
-                      custStatus == 'canceled' ||
-                      custStatus == 'cancelled' ||
-                      custStatus.contains('cancel') ||
-                      custDecision.contains('cancel') ||
-                      reasonCancel.isNotEmpty ||
-                      cancellationReason.isNotEmpty ||
-                      data['cancelledAt'] != null ||
-                      data['isCancelled'] == true ||
-                      data['isCanceled'] == true;
-                  final isAppointment =
-                      adminStatus == 'appointment' && !isCanceled;
-
-                  // Check if canceled by customer
-                  final isCanceledByCustomer =
-                      isCanceled &&
-                      (custDecision.contains('cancel') ||
-                          custStatus.contains('cancel') ||
-                          (data['cancelledByRole'] ?? '')
-                                  .toString()
-                                  .toLowerCase()
-                                  .trim() ==
-                              'customer');
-
-                  final status = statusRaw.isEmpty ? 'Not Assigned' : statusRaw;
-                  final displayStatus = isCanceled
-                      ? 'Cancelled'
-                      : isAppointment
-                      ? 'Appointment'
-                      : status;
-
-                  final assignedEmployee = getField(data, [
-                    'assignedEmployee',
-                  ], 'Not Assigned');
-                  final helperEngineer = _extractHelperName(data);
-                  final expectedVisitDate = (data['expectedVisitDate'] ?? '')
-                      .toString()
-                      .trim();
-                  final expectedVisitTime = (data['expectedVisitTime'] ?? '')
-                      .toString()
-                      .trim();
-                  final visitNotes = (data['visitNotes'] ?? '')
-                      .toString()
-                      .trim();
-                  final bool isCompleted =
-                      status.toLowerCase().contains('complete') ||
-                      data['completedAt'] != null ||
-                      data['orderDelivered'] == true ||
-                      adminStatus.toLowerCase() == 'delivered';
-
-                  final double? customerLat = data['latitude'] != null
-                      ? (data['latitude'] as num).toDouble()
-                      : null;
-                  final double? customerLng = data['longitude'] != null
-                      ? (data['longitude'] as num).toDouble()
-                      : null;
-
-                  return _buildCustomerCard(
-                    customer,
-                    pagination.startIndex + index + 1,
-                    displayStatus,
-                    assignedEmployee,
-                    isCompleted,
-                    isCanceled,
-                    isAppointment,
-                    isCanceledByCustomer,
-                    doc.id,
-                    screenWidth,
-                    screenHeight,
-                    getProportionalSize,
-                    durationInfo,
-                    customerLat,
-                    customerLng,
-                    helperEngineer: helperEngineer,
-                    expectedVisitDate: expectedVisitDate,
-                    expectedVisitTime: expectedVisitTime,
-                    visitNotes: visitNotes,
-                  );
-                },
-              ),
+                }),
+              if (totalActiveCount > 0) ...[
+                const SizedBox(height: 4),
+                _buildPaginationBar(
+                  currentPage: pagination.currentPage,
+                  totalPages: pagination.totalPages,
+                  startIndex: pagination.startIndex,
+                  endIndex: pagination.endIndex,
+                  totalCount: totalActiveCount,
+                ),
+              ],
+            ],
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+            const SizedBox(height: 12),
+            _buildSectionHeader(
+              title: 'Completed tickets',
+              count: completedDocs.length,
+              isExpanded: showCompletedExpanded,
+              onTap: () => setState(() {
+                _completedExpanded = !showCompletedExpanded;
+              }),
             ),
-            _buildPaginationBar(
-              currentPage: pagination.currentPage,
-              totalPages: pagination.totalPages,
-              startIndex: pagination.startIndex,
-              endIndex: pagination.endIndex,
-              totalCount: totalCount,
-            ),
+            if (showCompletedExpanded) ...[
+              const SizedBox(height: 10),
+              if (completedDocs.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Text(
+                    'No completed tickets match the current filter.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else
+                ...List.generate(completedDocs.length, (index) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildTicketCardFromDoc(
+                      completedDocs[index],
+                      index + 1,
+                      screenWidth,
+                      screenHeight,
+                      getProportionalSize,
+                    ),
+                  );
+                }),
+            ],
           ],
         );
       },
+    );
+  }
+
+  Widget _buildSectionHeader({
+    required String title,
+    required int count,
+    required bool isExpanded,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF0F172A),
+                letterSpacing: -0.2,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            ),
+            const Spacer(),
+            Icon(
+              isExpanded
+                  ? Icons.keyboard_arrow_up_rounded
+                  : Icons.keyboard_arrow_down_rounded,
+              size: 20,
+              color: const Color(0xFF475569),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTicketCardFromDoc(
+    DocumentSnapshot doc,
+    int serialNumber,
+    double screenWidth,
+    double screenHeight,
+    double Function(double) getProportionalSize,
+  ) {
+    final data = doc.data() as Map<String, dynamic>?;
+    if (data == null) return const SizedBox.shrink();
+
+    final customer = customer_var.Customer(
+      bookingId: getField(data, ['bookingId', 'ticketId'], doc.id),
+      customerName: getField(data, ['customerName', 'CustomerName']),
+      deviceType: getField(data, ['deviceType', 'description']),
+      deviceBrand: getField(data, ['deviceBrand']),
+      deviceCondition: getField(data, ['deviceCondition']),
+      message: getField(data, ['issueDescription', 'message', 'Message']),
+      timestamp: parseTimestamp(
+        data['timestamp'] ?? data['createdAt'] ?? data['updatedAt'],
+      ),
+      address: getField(data, ['address', 'Address']),
+      mobileNumber: getField(data, ['mobileNumber', 'MobileNumber']),
+      jobType: getField(data, ['jobType', 'JobType']),
+      amount: getField(data, ['amount', 'paymentDetails']),
+      customerid: getField(data, ['customerid', 'id', 'Id', 'customerId']),
+      customerType: getField(data, [
+        'customerType',
+        'customer_type',
+        'CustomerType',
+      ]),
+      customerFileUrl: getField(data, ['customerFileUrl']),
+      fileName: getField(data, ['fileName']),
+    );
+    final String statusRaw = getField(data, [
+      'engineerStatus',
+      'statusDescription',
+    ], '');
+    final bool inferredCompleted = statusRaw.toLowerCase().contains('complete');
+    final durationInfo = _buildDurationInfo(
+      ticketData: data,
+      isCompleted: inferredCompleted,
+      createdTs: customer.timestamp,
+    );
+    final adminStatus = getField(data, ['adminStatus'], '').toLowerCase().trim();
+    final rawTicketStatus = getField(data, ['status'], '').toLowerCase().trim();
+    final engStatus = statusRaw.toLowerCase().trim();
+    final custStatus =
+        (data['customerStatus'] ?? '').toString().toLowerCase().trim();
+    final custDecision =
+        (data['Customer_decision'] ?? '').toString().toLowerCase().trim();
+    final reasonCancel =
+        (data['Reason_cancel'] ?? '').toString().toLowerCase().trim();
+    final cancellationReason =
+        (data['cancellationReason'] ?? '').toString().toLowerCase().trim();
+
+    final isCanceled =
+        adminStatus == 'canceled' ||
+        adminStatus == 'cancelled' ||
+        adminStatus.contains('cancel') ||
+        rawTicketStatus == 'canceled' ||
+        rawTicketStatus == 'cancelled' ||
+        rawTicketStatus.contains('cancel') ||
+        engStatus == 'canceled' ||
+        engStatus == 'cancelled' ||
+        engStatus.contains('cancel') ||
+        custStatus == 'canceled' ||
+        custStatus == 'cancelled' ||
+        custStatus.contains('cancel') ||
+        custDecision.contains('cancel') ||
+        reasonCancel.isNotEmpty ||
+        cancellationReason.isNotEmpty ||
+        data['cancelledAt'] != null ||
+        data['isCancelled'] == true ||
+        data['isCanceled'] == true;
+    final isAppointment = adminStatus == 'appointment' && !isCanceled;
+    final isCanceledByCustomer =
+        isCanceled &&
+        (custDecision.contains('cancel') ||
+            custStatus.contains('cancel') ||
+            (data['cancelledByRole'] ?? '')
+                    .toString()
+                    .toLowerCase()
+                    .trim() ==
+                'customer');
+
+    final status = statusRaw.isEmpty ? 'Not Assigned' : statusRaw;
+    final displayStatus = isCanceled
+        ? 'Cancelled'
+        : isAppointment
+        ? 'Appointment'
+        : status;
+
+    final assignedEmployee = getField(data, ['assignedEmployee'], 'Not Assigned');
+    final helperEngineer = _extractHelperName(data);
+    final expectedVisitDate = (data['expectedVisitDate'] ?? '').toString().trim();
+    final expectedVisitTime = (data['expectedVisitTime'] ?? '').toString().trim();
+    final visitNotes = (data['visitNotes'] ?? '').toString().trim();
+    final bool isCompleted =
+        status.toLowerCase().contains('complete') ||
+        data['completedAt'] != null ||
+        data['orderDelivered'] == true ||
+        adminStatus.toLowerCase() == 'delivered';
+    final bool hasWarranty =
+        data['warranty'] == true ||
+        data['isWarranty'] == true ||
+        customer.customerType.toLowerCase().contains('warranty') ||
+        (data['warrantyStatus'] ?? '')
+            .toString()
+            .toLowerCase()
+            .contains('warranty') ||
+        (data['coverageType'] ?? '')
+            .toString()
+            .toLowerCase()
+            .contains('warranty');
+
+    final double? customerLat =
+        data['latitude'] != null ? (data['latitude'] as num).toDouble() : null;
+    final double? customerLng =
+        data['longitude'] != null ? (data['longitude'] as num).toDouble() : null;
+
+    return _buildCustomerCard(
+      customer,
+      serialNumber,
+      displayStatus,
+      assignedEmployee,
+      isCompleted,
+      isCanceled,
+      isAppointment,
+      isCanceledByCustomer,
+      doc.id,
+      screenWidth,
+      screenHeight,
+      getProportionalSize,
+      durationInfo,
+      customerLat,
+      customerLng,
+      helperEngineer: helperEngineer,
+      expectedVisitDate: expectedVisitDate,
+      expectedVisitTime: expectedVisitTime,
+      visitNotes: visitNotes,
+      hasWarranty: hasWarranty,
     );
   }
 
@@ -1391,203 +1480,17 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     required int endIndex,
     required int totalCount,
   }) {
-    final primaryColor = Theme.of(context).primaryColor;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: const Border(top: BorderSide(color: Color(0xFFE2E8F0))),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Showing ${startIndex + 1}–$endIndex of $totalCount tickets',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF64748B),
-                ),
-              ),
-              Text(
-                'Page $currentPage of $totalPages',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF0F172A),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              OutlinedButton.icon(
-                onPressed: currentPage > 1
-                    ? () => _goToPage(currentPage - 1)
-                    : null,
-                icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                label: const Text('Previous'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: primaryColor,
-                  disabledForegroundColor: const Color(0xFF94A3B8),
-                  side: BorderSide(
-                    color: currentPage > 1
-                        ? const Color(0xFFCBD5E1)
-                        : const Color(0xFFE2E8F0),
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(0, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: _buildPageNumberButtons(
-                      currentPage: currentPage,
-                      totalPages: totalPages,
-                      primaryColor: primaryColor,
-                    ),
-                  ),
-                ),
-              ),
-              OutlinedButton(
-                onPressed: currentPage < totalPages
-                    ? () => _goToPage(currentPage + 1)
-                    : null,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: primaryColor,
-                  disabledForegroundColor: const Color(0xFF94A3B8),
-                  side: BorderSide(
-                    color: currentPage < totalPages
-                        ? const Color(0xFFCBD5E1)
-                        : const Color(0xFFE2E8F0),
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(0, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('Next'),
-                    SizedBox(width: 2),
-                    Icon(Icons.chevron_right_rounded, size: 18),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+    return CompactPaginationBar(
+      currentPage: currentPage,
+      totalPages: totalPages,
+      startIndex: startIndex,
+      endIndex: endIndex,
+      totalCount: totalCount,
+      itemLabel: 'tickets',
+      onPageChanged: _goToPage,
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      decoration: null,
     );
-  }
-
-  List<Widget> _buildPageNumberButtons({
-    required int currentPage,
-    required int totalPages,
-    required Color primaryColor,
-  }) {
-    final List<int> pages = [];
-    if (totalPages <= 5) {
-      for (int i = 1; i <= totalPages; i++) {
-        pages.add(i);
-      }
-    } else {
-      pages.add(1);
-      final int start = (currentPage - 1).clamp(2, totalPages - 3);
-      final int end = (currentPage + 1).clamp(4, totalPages - 1);
-      for (int i = start; i <= end; i++) {
-        if (!pages.contains(i)) pages.add(i);
-      }
-      if (!pages.contains(totalPages)) pages.add(totalPages);
-    }
-
-    final List<Widget> widgets = [];
-    int lastPage = 0;
-    for (final p in pages) {
-      if (lastPage != 0 && p - lastPage > 1) {
-        widgets.add(
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 3),
-            child: Text(
-              '...',
-              style: TextStyle(
-                color: Color(0xFF94A3B8),
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        );
-      }
-      final isSelected = p == currentPage;
-      widgets.add(
-        InkWell(
-          onTap: () => _goToPage(p),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: 30,
-            height: 30,
-            margin: const EdgeInsets.symmetric(horizontal: 2),
-            decoration: BoxDecoration(
-              color: isSelected ? primaryColor : const Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: isSelected ? primaryColor : const Color(0xFFE2E8F0),
-              ),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              '$p',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected ? Colors.white : const Color(0xFF334155),
-              ),
-            ),
-          ),
-        ),
-      );
-      lastPage = p;
-    }
-    return widgets;
   }
 
   Future<void> _openNotificationTargetTicket(
@@ -1835,22 +1738,23 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     String expectedVisitDate = '',
     String expectedVisitTime = '',
     String visitNotes = '',
+    bool hasWarranty = false,
   }) {
-    final primaryColor = Theme.of(context).primaryColor;
-
     Color getStatusColor(String status) {
       final s = status.toLowerCase().trim();
-      if (s == 'assigned') return const Color(0xFF0984E3);
-      if (s == 'completed' || s == 'complete' || s == 'delivered')
-        return const Color(0xFF10B981);
-      if (s == 'not assigned' || s == 'not assinged')
-        return const Color(0xFFEF4444);
-      if (s.contains('approval')) return const Color(0xFF8B5CF6);
-      if (s.contains('spare')) return const Color(0xFFF59E0B);
-      if (s.contains('observation')) return const Color(0xFF06B6D4);
-      if (s == 'canceled' || s == 'cancelled') return const Color(0xFFEF4444);
-      if (s == 'appointment') return const Color(0xFFEC4899);
-      return const Color(0xFF3B82F6);
+      if (s == 'assigned') return const Color(0xFF2563EB);
+      if (s == 'completed' || s == 'complete' || s == 'delivered') {
+        return const Color(0xFF059669);
+      }
+      if (s == 'not assigned' || s == 'not assinged') {
+        return const Color(0xFF475569);
+      }
+      if (s.contains('approval')) return const Color(0xFF7C3AED);
+      if (s.contains('spare')) return const Color(0xFFD97706);
+      if (s.contains('observation')) return const Color(0xFF0891B2);
+      if (s == 'canceled' || s == 'cancelled') return const Color(0xFFDC2626);
+      if (s == 'appointment') return const Color(0xFFDB2777);
+      return const Color(0xFF2563EB);
     }
 
     final isAMC =
@@ -1863,10 +1767,57 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
         customer.jobType.toLowerCase().trim() == 'delivery' ||
         customer.bookingId.toUpperCase().startsWith('P') ||
         customer.bookingId.toUpperCase().startsWith('D');
-    final isService = !isProduct;
     final statusColor = getStatusColor(status);
+    final isNotAssignedStatus =
+        status.toLowerCase().trim() == 'not assigned' ||
+        status.toLowerCase().trim() == 'not assinged';
 
-    return GestureDetector(
+    final String titleText = customer.customerName.trim().isNotEmpty
+        ? '${customer.bookingId}-${customer.customerName.trim()}'
+        : customer.bookingId;
+
+    final String deviceLabel = isProduct
+        ? (customer.deviceType.isNotEmpty
+              ? customer.deviceType
+              : (customer.message.isNotEmpty
+                    ? customer.message
+                    : 'Product Request'))
+        : (customer.deviceBrand.isNotEmpty && customer.deviceType.isNotEmpty
+              ? '${customer.deviceBrand} ${customer.deviceType}'
+              : (customer.deviceType.isNotEmpty
+                    ? customer.deviceType
+                    : (customer.deviceBrand.isNotEmpty
+                          ? customer.deviceBrand
+                          : 'General Service')));
+
+    final String coverageLabel = isAMC
+        ? 'AMC'
+        : (hasWarranty ? 'Warranty' : '');
+    final String subtitleLine = [
+      deviceLabel,
+      isProduct ? 'Product' : 'Service',
+      if (coverageLabel.isNotEmpty) coverageLabel,
+    ].join(' · ');
+
+    final String addressText = customer.address.isNotEmpty
+        ? customer.address
+        : 'No address provided';
+    final String assignmentText = assignedEmployee != 'Not Assigned'
+        ? 'Assigned to $assignedEmployee${helperEngineer.isNotEmpty ? ' (Helper: $helperEngineer)' : ''}'
+        : 'Unassigned';
+
+    final String scheduleText;
+    if (expectedVisitDate.isNotEmpty && expectedVisitTime.isNotEmpty) {
+      scheduleText = '$expectedVisitDate · $expectedVisitTime';
+    } else if (expectedVisitDate.isNotEmpty) {
+      scheduleText = expectedVisitDate;
+    } else {
+      scheduleText = DateFormat(
+        'd MMM yyyy · h:mm a',
+      ).format(customer.timestamp.toDate());
+    }
+
+    return InkWell(
       onTap: () {
         showModalBottomSheet(
           context: context,
@@ -1897,485 +1848,156 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           },
         );
       },
+      borderRadius: BorderRadius.circular(12),
       child: Container(
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(
-            color: isProduct
-                ? const Color(0xFF10B981).withValues(alpha: 0.3)
-                : isAMC
-                ? const Color(0xFFF59E0B).withValues(alpha: 0.4)
-                : const Color(0xFFE2E8F0),
-            width: (isProduct || isAMC) ? 1.2 : 1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.03),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
         ),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header Row
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 9, 12, 8),
-              child: Row(
-                children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: isProduct
-                          ? const Color(0xFFECFDF5)
-                          : const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(9),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    titleText,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0F172A),
+                      letterSpacing: -0.2,
                     ),
-                    child: Icon(
-                      isProduct
-                          ? Icons.inventory_2_rounded
-                          : Icons.handyman_rounded,
-                      color: isProduct
-                          ? const Color(0xFF059669)
-                          : const Color(0xFF2563EB),
-                      size: 16,
-                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              customer.bookingId,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFF0F172A),
-                                letterSpacing: -0.3,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Text.rich(
-                                TextSpan(
-                                  text: customer.customerName.trim().isNotEmpty
-                                      ? '·  '
-                                      : '',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    color: Color(0xFF64748B),
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  children: [
-                                    if (customer.customerName.trim().isNotEmpty)
-                                      TextSpan(
-                                        text: customer.customerName,
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          color: Color.fromARGB(255, 0, 0, 0),
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            if (isAMC) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFFFBEB),
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: Border.all(
-                                    color: const Color(
-                                      0xFFF59E0B,
-                                    ).withValues(alpha: 0.5),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.star_rounded,
-                                      size: 10,
-                                      color: Color(0xFFD97706),
-                                    ),
-                                    SizedBox(width: 2),
-                                    Text(
-                                      'AMC',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w900,
-                                        color: Color(0xFFD97706),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                            ],
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isProduct
-                                    ? const Color(0xFFECFDF5)
-                                    : const Color(0xFFEFF6FF),
-                                borderRadius: BorderRadius.circular(5),
-                                border: Border.all(
-                                  color: isProduct
-                                      ? const Color(
-                                          0xFF10B981,
-                                        ).withValues(alpha: 0.4)
-                                      : const Color(
-                                          0xFF3B82F6,
-                                        ).withValues(alpha: 0.4),
-                                  width: 0.8,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    isProduct
-                                        ? Icons.inventory_2_rounded
-                                        : Icons.handyman_rounded,
-                                    size: 9.5,
-                                    color: isProduct
-                                        ? const Color(0xFF059669)
-                                        : const Color(0xFF2563EB),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    isProduct ? 'Product' : 'Service',
-                                    style: TextStyle(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w900,
-                                      color: isProduct
-                                          ? const Color(0xFF059669)
-                                          : const Color(0xFF2563EB),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: statusColor.withValues(alpha: 0.2),
-                      ),
-                    ),
-                    child: Text(
-                      status,
-                      style: TextStyle(
-                        color: statusColor,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 10.5,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  const Icon(
-                    Icons.chevron_right_rounded,
-                    size: 16,
-                    color: Color(0xFF94A3B8),
-                  ),
-                ],
-              ),
-            ),
-
-            const Divider(color: Color(0xFFF1F5F9), height: 1),
-
-            // Card Body Information
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        isProduct
-                            ? Icons.inventory_2_outlined
-                            : Icons.laptop_mac_rounded,
-                        size: 14,
-                        color: isProduct
-                            ? const Color(0xFF059669)
-                            : primaryColor,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          isProduct
-                              ? (customer.deviceType.isNotEmpty
-                                    ? customer.deviceType
-                                    : (customer.message.isNotEmpty
-                                          ? customer.message
-                                          : 'Product Request'))
-                              : (customer.deviceBrand.isNotEmpty &&
-                                        customer.deviceType.isNotEmpty
-                                    ? '${customer.deviceBrand} - ${customer.deviceType}'
-                                    : (customer.deviceType.isNotEmpty
-                                          ? customer.deviceType
-                                          : (customer.deviceBrand.isNotEmpty
-                                                ? customer.deviceBrand
-                                                : 'General Service'))),
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            color: Color(0xFF0F172A),
-                            fontWeight: FontWeight.w700,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (customer.mobileNumber.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        const Icon(
-                          Icons.phone_outlined,
-                          size: 12,
-                          color: Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          customer.mobileNumber,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFF64748B),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.location_on_outlined,
-                        size: 14,
-                        color: Color(0xFF64748B),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          customer.address.isNotEmpty
-                              ? customer.address
-                              : 'No address provided',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: Color(0xFF64748B),
-                            fontWeight: FontWeight.w500,
-                            height: 1.25,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (assignedEmployee != 'Not Assigned') ...[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.person_outline_rounded,
-                          size: 14,
-                          color: Color(0xFF0984E3),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Assigned: $assignedEmployee',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: Color(0xFF0984E3),
-                              fontWeight: FontWeight.w700,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (helperEngineer.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.handshake_outlined,
-                          size: 14,
-                          color: Color(0xFFD97706),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Helper: $helperEngineer',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: Color(0xFFD97706),
-                              fontWeight: FontWeight.w700,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (expectedVisitDate.isNotEmpty &&
-                      expectedVisitTime.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.event_available_rounded,
-                          size: 14,
-                          color: Color(0xFF10B981),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Visit: $expectedVisitDate at $expectedVisitTime',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: Color(0xFF059669),
-                              fontWeight: FontWeight.w700,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-
-            // Footer Bar Container
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: const BoxDecoration(
-                color: Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.vertical(
-                  bottom: Radius.circular(15),
                 ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.calendar_today_rounded,
-                        size: 11,
-                        color: Color(0xFF64748B),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        DateFormat(
-                          'dd MMM yyyy',
-                        ).format(customer.timestamp.toDate()),
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          color: Color(0xFF64748B),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (!isCanceled) ...[
-                        const SizedBox(width: 8),
-                        const Icon(
-                          Icons.schedule_rounded,
-                          size: 11,
-                          color: Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          durationInfo['text'] ?? '',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color:
-                                durationInfo['color'] as Color? ??
-                                const Color(0xFF64748B),
-                          ),
-                        ),
-                      ],
-                    ],
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3.5,
                   ),
-                  Row(
-                    children: [
-                      Text(
-                        'View Details',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: primaryColor,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 11.5,
-                        color: primaryColor,
-                      ),
-                    ],
+                  decoration: BoxDecoration(
+                    color: isNotAssignedStatus
+                        ? const Color(0xFFF1F5F9)
+                        : statusColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
                   ),
-                ],
-              ),
+                  child: Text(
+                    status,
+                    style: TextStyle(
+                      color: statusColor,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            if (isCanceledByCustomer)
+            const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    subtitleLine,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF475569),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: Color(0xFF64748B),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Icon(
+                  Icons.location_on_outlined,
+                  size: 14,
+                  color: Color(0xFF64748B),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    '$addressText · $assignmentText',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                const Icon(
+                  Icons.calendar_today_outlined,
+                  size: 13,
+                  color: Color(0xFF64748B),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    scheduleText,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            if (isCanceledByCustomer || isCanceled) ...[
+              const SizedBox(height: 8),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 5,
                 ),
-                margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                 decoration: BoxDecoration(
                   color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: Colors.red.shade200),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.info_outline, color: Colors.red, size: 14),
+                    Icon(
+                      isCanceledByCustomer
+                          ? Icons.info_outline
+                          : Icons.cancel_outlined,
+                      color: Colors.red,
+                      size: 14,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'This ticket was cancelled by ${customer.customerName}',
+                        isCanceledByCustomer
+                            ? 'This ticket was cancelled by ${customer.customerName}'
+                            : 'This ticket has been cancelled by Admin',
                         style: const TextStyle(
                           color: Colors.red,
                           fontSize: 11,
@@ -2385,37 +2007,8 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                     ),
                   ],
                 ),
-              )
-            else if (isCanceled)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.red.shade200),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.cancel_outlined, color: Colors.red, size: 14),
-                    SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'This ticket has been cancelled by Admin',
-                        style: TextStyle(
-                          color: Colors.red,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ),
+            ],
           ],
         ),
       ),

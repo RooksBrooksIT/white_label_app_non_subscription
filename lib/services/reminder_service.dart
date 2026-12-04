@@ -211,22 +211,40 @@ class ReminderService {
       )?.toUtc();
     }
 
+    final nowUtc = DateTime.now().toUtc();
+    const inactiveStatuses = {
+      'expired',
+      'inactive',
+      'cancelled',
+      'canceled',
+      'revoked',
+      'suspended',
+      'failed',
+    };
+    final isRejectedStatus = inactiveStatuses.contains(status);
     final isNotExpired = expiryDate != null
-        ? expiryDate.isAfter(DateTime.now().toUtc())
+        ? expiryDate.isAfter(nowUtc)
         : status == 'active';
     final isActive =
+        !isRejectedStatus &&
         isNotExpired &&
         (status == 'active' ||
-            (expiryDate != null && expiryDate.isAfter(DateTime.now().toUtc())));
+            status == 'trial' ||
+            status == 'trialing' ||
+            (status.isEmpty &&
+                expiryDate != null &&
+                expiryDate.isAfter(nowUtc)));
 
     if (!isActive) {
+      final isTrialPlan = (planName ?? '').toLowerCase().contains('trial');
       return RemindersAccessResult(
         eligible: false,
         planName: planName,
-        status: 'expired',
+        status: isRejectedStatus && status != 'expired' ? status : 'expired',
         expiresAt: expiryDate?.toLocal(),
-        reason:
-            'Your subscription has expired. Renew or upgrade to Platinum to unlock Reminders.',
+        reason: isTrialPlan
+            ? 'Your 7-Day Free Trial has expired or is inactive. Upgrade to an active Platinum subscription to continue using Reminders.'
+            : 'Your subscription is expired or inactive. An active Platinum subscription is required to use Reminders.',
       );
     }
 
@@ -237,7 +255,7 @@ class ReminderService {
         status: 'active',
         expiresAt: expiryDate?.toLocal(),
         reason:
-            'Reminders are exclusively available on the Platinum plan or during an active Free Trial. Your current plan is ${planName ?? 'Standard'}.',
+            'Reminders are not included in your current ${planName ?? 'Standard'} plan. Upgrade to an active Platinum subscription to unlock Reminders.',
       );
     }
 
@@ -809,6 +827,17 @@ class ReminderService {
         ? tenantId
         : await resolveTenantId();
     if (effectiveTenant.isEmpty) return null;
+
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null || currentUser.isAnonymous) {
+      throw const ReminderOperationException(
+        'Only authorized organization admin users can upload reminder attachments.',
+      );
+    }
+    await _verifyAdminAndSubscriptionDirect(
+      tenantId: effectiveTenant,
+      currentUser: currentUser,
+    );
 
     final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     final storagePath =

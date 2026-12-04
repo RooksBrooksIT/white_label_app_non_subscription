@@ -13,7 +13,6 @@ import 'package:flutter/services.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_notifications_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/customer_feedback_screen.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/services/app_tour_service.dart';
@@ -167,13 +166,24 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
           ),
         ),
         leading: IconButton(
-                icon: const Icon(
-                  Icons.arrow_back_ios_new_rounded,
-                  size: 20,
-                  color: Colors.white,
-                ),
-                onPressed: () => Navigator.pop(context),
-              ),
+          icon: const Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 20,
+            color: Colors.white,
+          ),
+          onPressed: () => Navigator.pop(context),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(
+              Icons.info_outline_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+            tooltip: 'Organization Info',
+            onPressed: _showOrganizationInfoDialog,
+          ),
+        ],
       ),
       body: Stack(
         children: [
@@ -747,6 +757,479 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
   ) {
     return _ExpandableTicketCard(data: data, documentId: documentId);
   }
+
+  String _cleanOrgValue(dynamic raw) {
+    if (raw == null) return '';
+    final value = raw.toString().trim();
+    final lower = value.toLowerCase();
+    if (value.isEmpty ||
+        lower == 'null' ||
+        lower == 'n/a' ||
+        lower == 'none' ||
+        lower == 'not assigned' ||
+        lower == 'not available') {
+      return '';
+    }
+    return value;
+  }
+
+  String _extractFirstOrgField(
+    Map<String, dynamic>? source,
+    List<String> candidateKeys,
+  ) {
+    if (source == null) return '';
+    for (final key in candidateKeys) {
+      final cleaned = _cleanOrgValue(source[key]);
+      if (cleaned.isNotEmpty) return cleaned;
+    }
+    return '';
+  }
+
+  Future<Map<String, String>> _fetchOrganizationInfo() async {
+    const orgNameKeys = [
+      'appName',
+      'organizationName',
+      'companyName',
+      'orgName',
+      'businessName',
+      'name',
+    ];
+    const userOrgNameKeys = [
+      'organizationName',
+      'companyName',
+      'orgName',
+      'businessName',
+      'appName',
+      'name',
+    ];
+    const phoneKeys = [
+      'contactNumber',
+      'supportPhone',
+      'phone',
+      'phoneNumber',
+      'customerMobile',
+      'mobile',
+      'mobileNumber',
+      'organizationPhone',
+      'companyPhone',
+      'adminPhone',
+      'Phone',
+      'Phone Number',
+      'phonenumber',
+    ];
+
+    String tenantId = ThemeService.instance.databaseName.trim();
+    if (tenantId.isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      tenantId =
+          (prefs.getString('tenantId') ??
+                  prefs.getString('databaseName') ??
+                  prefs.getString('admin_org_collection') ??
+                  '')
+              .trim();
+    }
+    if (tenantId.isEmpty) {
+      final currentUid = FirebaseAuth.instance.currentUser?.uid;
+      if (currentUid != null && currentUid.isNotEmpty) {
+        try {
+          final globalDoc = await FirebaseFirestore.instance
+              .collection('global_user_directory')
+              .doc(currentUid)
+              .get();
+          if (globalDoc.exists && globalDoc.data() != null) {
+            tenantId = (globalDoc.data()!['tenantId'] ?? '').toString().trim();
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (tenantId.isEmpty) {
+      return {'name': '', 'phone': ''};
+    }
+
+    Future<Map<String, dynamic>?> fetchBranding() async {
+      try {
+        var doc = await FirestoreService.instance
+            .brandingDoc(tenantId: tenantId, appId: 'data')
+            .get();
+        if (!doc.exists) {
+          doc = await FirestoreService.instance
+              .brandingDoc(tenantId: tenantId, appId: tenantId)
+              .get();
+        }
+        return doc.exists ? doc.data() : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    Future<Map<String, dynamic>?> fetchSubscription() async {
+      try {
+        final snap = await FirestoreService.instance
+            .subscriptionsRef(tenantId: tenantId, appId: 'data')
+            .limit(5)
+            .get();
+        if (snap.docs.isEmpty) return null;
+        for (final d in snap.docs) {
+          if ((d.data()['status'] ?? '').toString().toLowerCase() ==
+              'active') {
+            return d.data();
+          }
+        }
+        return snap.docs.first.data();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    Future<List<Map<String, dynamic>>> fetchAdminUsers() async {
+      try {
+        final snap = await FirestoreService.instance
+            .collection('users', tenantId: tenantId)
+            .where('role', whereIn: const ['admin', 'Admin', 'Owner', 'owner'])
+            .limit(5)
+            .get();
+        return snap.docs.map((d) => d.data()).toList();
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final results = await Future.wait<dynamic>([
+      fetchBranding(),
+      fetchSubscription(),
+      fetchAdminUsers(),
+    ]);
+
+    final brandingData = results[0] as Map<String, dynamic>?;
+    final subData = results[1] as Map<String, dynamic>?;
+    final adminUsers = results[2] as List<Map<String, dynamic>>;
+    final subBranding = subData?['branding'] is Map
+        ? Map<String, dynamic>.from(subData!['branding'] as Map)
+        : null;
+
+    String orgName = _extractFirstOrgField(brandingData, orgNameKeys);
+    if (orgName.isEmpty) {
+      orgName = _extractFirstOrgField(subBranding, orgNameKeys);
+    }
+    if (orgName.isEmpty) {
+      orgName = _extractFirstOrgField(subData, orgNameKeys);
+    }
+    if (orgName.isEmpty) {
+      for (final user in adminUsers) {
+        orgName = _extractFirstOrgField(user, userOrgNameKeys);
+        if (orgName.isNotEmpty) break;
+      }
+    }
+
+    String orgPhone = _extractFirstOrgField(brandingData, phoneKeys);
+    if (orgPhone.isEmpty) {
+      for (final user in adminUsers) {
+        orgPhone = _extractFirstOrgField(user, phoneKeys);
+        if (orgPhone.isNotEmpty) break;
+      }
+    }
+    if (orgPhone.isEmpty) {
+      orgPhone = _extractFirstOrgField(subBranding, phoneKeys);
+    }
+    if (orgPhone.isEmpty) {
+      orgPhone = _extractFirstOrgField(subData, phoneKeys);
+    }
+
+    if (orgName.isEmpty || orgPhone.isEmpty) {
+      final fallbackResults = await Future.wait<List<Map<String, dynamic>>>([
+        (() async {
+          try {
+            final snap = await FirestoreService.instance
+                .collection('admin', tenantId: tenantId)
+                .limit(3)
+                .get();
+            return snap.docs.map((d) => d.data()).toList();
+          } catch (_) {
+            return <Map<String, dynamic>>[];
+          }
+        })(),
+        (() async {
+          try {
+            final snap = await FirebaseFirestore.instance
+                .collection('global_user_directory')
+                .where('tenantId', isEqualTo: tenantId)
+                .limit(10)
+                .get();
+            return snap.docs.map((d) => d.data()).toList();
+          } catch (_) {
+            return <Map<String, dynamic>>[];
+          }
+        })(),
+      ]);
+
+      for (final doc in fallbackResults[0]) {
+        if (orgName.isEmpty) {
+          orgName = _extractFirstOrgField(doc, userOrgNameKeys);
+        }
+        if (orgPhone.isEmpty) {
+          orgPhone = _extractFirstOrgField(doc, phoneKeys);
+        }
+      }
+
+      for (final doc in fallbackResults[1]) {
+        final role = (doc['role'] ?? '').toString().trim().toLowerCase();
+        if (role != 'admin' && role != 'owner') continue;
+        if (orgName.isEmpty) {
+          orgName = _extractFirstOrgField(doc, const [
+            'organizationName',
+            'companyName',
+            'orgName',
+            'businessName',
+            'name',
+          ]);
+        }
+        if (orgPhone.isEmpty) {
+          orgPhone = _extractFirstOrgField(doc, phoneKeys);
+        }
+      }
+    }
+
+    return {'name': orgName, 'phone': orgPhone};
+  }
+
+  void _showOrganizationInfoDialog() {
+    final orgInfoFuture = _fetchOrganizationInfo();
+    final primary = Theme.of(context).primaryColor;
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return Dialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.white,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 24,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: primary.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(
+                          Icons.info_outline_rounded,
+                          color: primary,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Organization Info',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF0F172A),
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          color: Color(0xFF64748B),
+                          size: 20,
+                        ),
+                        tooltip: 'Close',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  FutureBuilder<Map<String, String>>(
+                    future: orgInfoFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 26,
+                                height: 26,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: primary,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Loading organization details...',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Color(0xFF64748B),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      final orgName = snapshot.data?['name'] ?? '';
+                      final orgPhone = snapshot.data?['phone'] ?? '';
+
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildOrgInfoRow(
+                            icon: Icons.business_rounded,
+                            label: 'Organization Name',
+                            value: orgName,
+                            primary: primary,
+                          ),
+                          const SizedBox(height: 10),
+                          _buildOrgInfoRow(
+                            icon: Icons.phone_outlined,
+                            label: 'Contact Number',
+                            value: orgPhone,
+                            primary: primary,
+                          ),
+                          if (orgName.isEmpty && orgPhone.isEmpty) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: const Color(0xFFE2E8F0),
+                                ),
+                              ),
+                              child: const Text(
+                                'Organization details are currently unavailable.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFF64748B),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    height: 44,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: primary,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text(
+                        'Close',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildOrgInfoRow({
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color primary,
+  }) {
+    final hasValue = value.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Icon(icon, size: 18, color: primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  hasValue ? value : 'Not available',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: hasValue ? FontWeight.w700 : FontWeight.w500,
+                    fontStyle: hasValue ? FontStyle.normal : FontStyle.italic,
+                    color: hasValue
+                        ? const Color(0xFF0F172A)
+                        : const Color(0xFF94A3B8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ExpandableTicketCard extends StatefulWidget {
@@ -766,6 +1249,25 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
       TextEditingController();
   bool _isSubmittingRating = false;
   bool _hasSubmittedRating = false;
+
+  String _extractAssignedEngineerName(Map<String, dynamic> data) {
+    for (final key in const [
+      'assignedEngineer',
+      'assignedEmployee',
+      'engineerName',
+    ]) {
+      final raw = (data[key] ?? '').toString().trim();
+      final lower = raw.toLowerCase();
+      if (raw.isNotEmpty &&
+          lower != 'null' &&
+          lower != 'n/a' &&
+          lower != 'not assigned' &&
+          lower != 'unassigned') {
+        return raw;
+      }
+    }
+    return '';
+  }
 
   @override
   void dispose() {
@@ -843,44 +1345,34 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
     String value, {
     bool isHighlight = false,
   }) {
+    final primaryColor = Theme.of(context).primaryColor;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: 125,
+          width: 112,
           child: Text(
             label,
             style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: Color(0xFF15803D),
+              color: Color(0xFF64748B),
             ),
           ),
         ),
+        const SizedBox(width: 6),
         Expanded(
           child: Text(
             value,
             style: TextStyle(
-              fontSize: isHighlight ? 13.5 : 13,
-              fontWeight: isHighlight ? FontWeight.w900 : FontWeight.w700,
-              color: isHighlight
-                  ? const Color(0xFF166534)
-                  : const Color(0xFF0F172A),
+              fontSize: isHighlight ? 13 : 12.5,
+              fontWeight: isHighlight ? FontWeight.w800 : FontWeight.w700,
+              color: isHighlight ? primaryColor : const Color(0xFF0F172A),
             ),
           ),
         ),
       ],
     );
-  }
-
-  void _launchDialer(String rawPhone) async {
-    final clean = rawPhone.replaceAll(RegExp(r'[^\d+]'), '');
-    final uri = Uri.parse('tel:$clean');
-    try {
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-      }
-    } catch (_) {}
   }
 
   Widget _buildStatusTracker(Map<String, dynamic> data) {
@@ -1158,11 +1650,11 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
     }
 
     return Container(
-      margin: const EdgeInsets.only(top: 8, bottom: 4),
-      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(top: 6, bottom: 2),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Column(
@@ -1393,16 +1885,16 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
   Widget _buildInfoItem(IconData icon, String label, String value) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: const Color(0xFFF1F5F9)),
         ),
         child: Row(
           children: [
-            Icon(icon, size: 16, color: const Color(0xFF64748B)),
-            const SizedBox(width: 10),
+            Icon(icon, size: 15, color: const Color(0xFF64748B)),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1418,7 +1910,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                   Text(
                     value,
                     style: const TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       color: Color(0xFF1E293B),
                       fontWeight: FontWeight.w700,
                     ),
@@ -2152,12 +2644,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                 '')
             .toString()
             .trim();
-    final assignedEngineerPhone =
-        (widget.data['assignedEngineerPhone'] ??
-                widget.data['engineerPhone'] ??
-                '')
-            .toString()
-            .trim();
+    final assignedEngineerName = _extractAssignedEngineerName(widget.data);
     final bool hasVisitSchedule =
         expectedVisitDate.isNotEmpty || expectedVisitTime.isNotEmpty;
     final String formattedVisit =
@@ -2205,15 +2692,16 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
     final statusInfo = _mapEngineerStatus(rawStatus, data: widget.data);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 20),
+      margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 15,
-            offset: const Offset(0, 8),
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
@@ -2223,35 +2711,35 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
           // Collapsible Header (always visible)
           Material(
             color: Colors.transparent,
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(16),
             child: InkWell(
               onTap: () {
                 setState(() {
                   _isExpanded = !_isExpanded;
                 });
               },
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(16),
               child: Padding(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(14),
                 child: Column(
                   children: [
                     Row(
                       children: [
                         Container(
-                          padding: const EdgeInsets.all(12),
+                          padding: const EdgeInsets.all(9),
                           decoration: BoxDecoration(
                             color: Theme.of(
                               context,
                             ).primaryColor.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(12),
                           ),
                           child: Icon(
                             Icons.receipt_long_rounded,
                             color: Theme.of(context).primaryColor,
-                            size: 24,
+                            size: 20,
                           ),
                         ),
-                        const SizedBox(width: 16),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2259,26 +2747,28 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                               Text(
                                 "ID: $ticketId",
                                 style: const TextStyle(
-                                  fontSize: 18,
+                                  fontSize: 15.5,
                                   fontWeight: FontWeight.w800,
                                   color: Color(0xFF1E293B),
-                                  letterSpacing: -0.5,
+                                  letterSpacing: -0.3,
                                 ),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 "Customer: $customerName",
                                 style: const TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
                                   color: Color(0xFF64748B),
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              const SizedBox(height: 2),
+                              const SizedBox(height: 1),
                               Text(
                                 _getRelativeTime(createdAt),
                                 style: const TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w500,
                                   color: Color(0xFF94A3B8),
                                 ),
@@ -2294,20 +2784,21 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                               ? const Color(0xFFEF4444)
                               : statusInfo.color,
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Icon(
                           _isExpanded ? Icons.expand_less : Icons.expand_more,
                           color: const Color(0xFF94A3B8),
+                          size: 20,
                         ),
                       ],
                     ),
                     // Progress Tracker (Shown in collapsed view for Live In-Progress tickets OR Cancelled tickets)
                     if (!isCompleted || isCanceled) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 8),
                       _buildStatusTracker(widget.data),
                     ],
                     // Quick device info (always visible)
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         _buildInfoItem(
@@ -2315,7 +2806,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                           "Device",
                           deviceBrand,
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
                         _buildInfoItem(
                           Icons.category_rounded,
                           "Type",
@@ -2337,7 +2828,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                         final finalAmt = amtValue > 0 ? amtValue : paymentAmt;
                         return Column(
                           children: [
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 8),
                             Row(
                               children: [
                                 _buildInfoItem(
@@ -2366,24 +2857,24 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
           if (_isExpanded) ...[
             const Divider(
               height: 1,
-              indent: 20,
-              endIndent: 20,
+              indent: 14,
+              endIndent: 14,
               color: Color(0xFFF1F5F9),
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // Full Timeline Tracker for Completed Tickets inside Expanded View
                   if (isCompleted && !isCanceled) ...[
                     _buildStatusTracker(widget.data),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                   ],
                   Row(
                     children: [
                       _buildInfoItem(Icons.work_rounded, "Job", jobType),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
                       _buildInfoItem(
                         Icons.calendar_today_rounded,
                         "Created",
@@ -2392,7 +2883,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                     ],
                   ),
                   if (updatedAt != null) ...[
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         _buildInfoItem(
@@ -2400,7 +2891,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                           "Updated",
                           DateFormat('dd MMM yyyy').format(updatedAt.toDate()),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
                         _buildInfoItem(
                           Icons.phone_rounded,
                           "Mobile",
@@ -2409,15 +2900,15 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                       ],
                     ),
                   ],
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   // Address
                   if (address != 'N/A') ...[
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2431,27 +2922,27 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                               letterSpacing: 0.5,
                             ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 4),
                           Text(
                             address,
                             style: const TextStyle(
-                              fontSize: 14,
+                              fontSize: 13,
                               color: Color(0xFF475569),
-                              height: 1.4,
+                              height: 1.35,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                   ],
                   // Issue Description
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(11),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2465,209 +2956,122 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                             letterSpacing: 0.5,
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         Text(
                           issueDescription,
                           style: const TextStyle(
-                            fontSize: 14,
+                            fontSize: 13,
                             color: Color(0xFF475569),
-                            height: 1.4,
+                            height: 1.35,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  if (assignedEngineer != null || hasVisitSchedule) ...[
-                    const SizedBox(height: 16),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(
-                              0xFF16A34A,
-                            ).withValues(alpha: 0.06),
-                            blurRadius: 10,
-                            offset: const Offset(0, 3),
+                  if (assignedEngineer != null ||
+                      assignedEngineerName.isNotEmpty ||
+                      hasVisitSchedule) ...[
+                    const SizedBox(height: 12),
+                    const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.event_available_rounded,
+                          color: Theme.of(context).primaryColor,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            'ENGINEER VISIT SCHEDULE',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF475569),
+                              letterSpacing: 0.4,
+                            ),
                           ),
-                        ],
+                        ),
+                        Text(
+                          isCanceled
+                              ? 'CANCELLED'
+                              : statusInfo.label.toUpperCase(),
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: isCanceled
+                                ? const Color(0xFFDC2626)
+                                : statusInfo.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Ticket ID
+                    _buildVisitScheduleRow('Ticket ID', '#$ticketId'),
+                    const SizedBox(height: 6),
+
+                    // Primary Engineer Name
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const SizedBox(
+                          width: 112,
+                          child: Text(
+                            'Primary Engineer',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF64748B),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            assignedEngineerName.isNotEmpty
+                                ? assignedEngineerName
+                                : (assignedEngineer?.toString() ??
+                                      'Not Assigned'),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    // Helper Engineer
+                    if (helperName.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _buildVisitScheduleRow('Helper Engineer', helperName),
+                    ],
+
+                    // Expected Visit Date & Time
+                    if (hasVisitSchedule) ...[
+                      const SizedBox(height: 6),
+                      _buildVisitScheduleRow(
+                        'Expected Visit',
+                        formattedVisit,
+                        isHighlight: true,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: const Color(
-                                    0xFF16A34A,
-                                  ).withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Icon(
-                                  Icons.event_available_rounded,
-                                  color: Color(0xFF16A34A),
-                                  size: 18,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              const Expanded(
-                                child: Text(
-                                  'ENGINEER VISIT SCHEDULE',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                    color: Color(0xFF14532D),
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFDCFCE7),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(0xFF86EFAC),
-                                  ),
-                                ),
-                                child: Text(
-                                  isCanceled
-                                      ? 'CANCELLED'
-                                      : statusInfo.label.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: isCanceled
-                                        ? const Color(0xFFDC2626)
-                                        : const Color(0xFF15803D),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          const Divider(color: Color(0xFFBBF7D0), height: 1),
-                          const SizedBox(height: 12),
+                    ],
 
-                          // Ticket ID
-                          _buildVisitScheduleRow('Ticket ID', '#$ticketId'),
-                          const SizedBox(height: 8),
+                    // Visit Notes
+                    if (visitNotes.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _buildVisitScheduleRow('Visit Notes', visitNotes),
+                    ],
 
-                          // Primary Engineer Name & Phone
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              const SizedBox(
-                                width: 125,
-                                child: Text(
-                                  'Primary Engineer',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF15803D),
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: Text(
-                                  assignedEngineer?.toString() ??
-                                      'Not Assigned',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF0F172A),
-                                  ),
-                                ),
-                              ),
-                              if (assignedEngineerPhone.isNotEmpty) ...[
-                                InkWell(
-                                  onTap: () =>
-                                      _launchDialer(assignedEngineerPhone),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF16A34A),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.phone_rounded,
-                                          color: Colors.white,
-                                          size: 12,
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'Call',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w800,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-
-                          if (assignedEngineerPhone.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            _buildVisitScheduleRow(
-                              'Engineer Contact',
-                              assignedEngineerPhone,
-                            ),
-                          ],
-
-                          // Helper Engineer
-                          if (helperName.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            _buildVisitScheduleRow(
-                              'Helper Engineer',
-                              helperName,
-                            ),
-                          ],
-
-                          // Expected Visit Date & Time
-                          if (hasVisitSchedule) ...[
-                            const SizedBox(height: 8),
-                            _buildVisitScheduleRow(
-                              'Expected Visit',
-                              formattedVisit,
-                              isHighlight: true,
-                            ),
-                          ],
-
-                          // Visit Notes
-                          if (visitNotes.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            _buildVisitScheduleRow('Visit Notes', visitNotes),
-                          ],
-
-                          // Status
-                          const SizedBox(height: 8),
-                          _buildVisitScheduleRow(
-                            'Current Status',
-                            isCanceled ? 'Cancelled' : statusInfo.label,
-                          ),
-                        ],
-                      ),
+                    // Status
+                    const SizedBox(height: 6),
+                    _buildVisitScheduleRow(
+                      'Current Status',
+                      isCanceled ? 'Cancelled' : statusInfo.label,
                     ),
                   ],
                   // SERVICE AMOUNT (synced from Admin Engineer Updates page)
@@ -2684,15 +3088,15 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                       final finalAmt = amtValue > 0 ? amtValue : paymentAmt;
                       return Column(
                         children: [
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 10),
                           Container(
                             width: double.infinity,
-                            padding: const EdgeInsets.all(16),
+                            padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: const Color(
                                 0xFFE0F2FE,
                               ).withValues(alpha: 0.55),
-                              borderRadius: BorderRadius.circular(16),
+                              borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: const Color(
                                   0xFF38BDF8,
@@ -2703,20 +3107,20 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Container(
-                                  padding: const EdgeInsets.all(9),
+                                  padding: const EdgeInsets.all(7),
                                   decoration: BoxDecoration(
                                     color: const Color(
                                       0xFF0284C7,
                                     ).withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(10),
                                   ),
                                   child: const Icon(
                                     Icons.receipt_long_rounded,
                                     color: Color(0xFF0284C7),
-                                    size: 18,
+                                    size: 16,
                                   ),
                                 ),
-                                const SizedBox(width: 12),
+                                const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment:
@@ -2731,13 +3135,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                                           letterSpacing: 0.5,
                                         ),
                                       ),
-                                      const SizedBox(height: 6),
+                                      const SizedBox(height: 3),
                                       Text(
                                         finalAmt <= 0
                                             ? 'Awaiting admin update'
                                             : _formatAmount(finalAmt),
                                         style: TextStyle(
-                                          fontSize: 20,
+                                          fontSize: 17,
                                           fontWeight: FontWeight.w800,
                                           color: finalAmt <= 0
                                               ? const Color(0xFF64748B)
@@ -2746,13 +3150,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                                           height: 1.2,
                                         ),
                                       ),
-                                      const SizedBox(height: 3),
+                                      const SizedBox(height: 2),
                                       Text(
                                         finalAmt <= 0
                                             ? 'Service charges will be visible once the Admin updates them'
                                             : 'Service charge as updated by the Admin',
                                         style: TextStyle(
-                                          fontSize: 11.5,
+                                          fontSize: 11,
                                           color: const Color(
                                             0xFF0369A1,
                                           ).withValues(alpha: 0.75),
@@ -2765,19 +3169,19 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                                 if (finalAmt > 0)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 5,
+                                      horizontal: 8,
+                                      vertical: 4,
                                     ),
                                     decoration: BoxDecoration(
                                       color: const Color(
                                         0xFF0284C7,
                                       ).withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: const Icon(
                                       Icons.currency_rupee_rounded,
                                       color: Color(0xFF0284C7),
-                                      size: 18,
+                                      size: 16,
                                     ),
                                   ),
                               ],
@@ -2788,13 +3192,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                     },
                   ),
                   if (paymentApproved) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Colors.blue.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
                           color: Colors.blue.withValues(alpha: 0.1),
                         ),
@@ -2891,13 +3295,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                       ),
                     ),
                   ] else if (paymentDetails != null) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Colors.orange.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
                           color: Colors.orange.withValues(alpha: 0.1),
                         ),
@@ -2925,13 +3329,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                     ),
                   ],
                   if (uploadedFiles != null && uploadedFiles.isNotEmpty) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Colors.purple.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
                           color: Colors.purple.withValues(alpha: 0.1),
                         ),
@@ -2948,11 +3352,11 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                               letterSpacing: 0.5,
                             ),
                           ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 8),
                           ...uploadedFiles.map((file) {
                             final fileName = file['name'] ?? 'Unknown file';
                             return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.only(bottom: 6),
                               child: Row(
                                 children: [
                                   Icon(
@@ -2978,12 +3382,12 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
                   _buildDetailSection(widget.data, isCanceled),
                   if (statusHistory != null && statusHistory.isNotEmpty) ...[
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     const Text(
                       "STATUS HISTORY",
                       style: TextStyle(
@@ -2993,7 +3397,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                         letterSpacing: 0.5,
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     ...statusHistory.asMap().entries.map((entry) {
                       final index = entry.key;
                       final historyItem = entry.value;
@@ -3055,7 +3459,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
           // Footer (only visible when expanded)
           if (_isExpanded)
             Container(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: const BoxDecoration(color: Color(0xFFF8FAFC)),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,

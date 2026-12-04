@@ -10,6 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_barcode_identifier.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_barcode_scanner_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_notifications_page.dart';
+import 'package:subscription_rooks_app/frontend/screens/engineer_reminder_detail_screen.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_office_pay_qr_screen.dart';
 import 'package:subscription_rooks_app/frontend/screens/role_selection_screen.dart';
@@ -1712,14 +1713,29 @@ class _EngineerPageState extends State<EngineerPage> {
     final cleanUser = widget.userName.trim().toLowerCase();
     final cleanId = _engineerUserId.trim().toLowerCase();
 
-    final docEngName = (data['engineerName'] ?? '').toString().trim().toLowerCase();
+    final docEngName =
+        (data['engineerName'] ?? data['assignedStaffName'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
     final docEngId =
-        (data['engineerId'] ?? data['userId'] ?? '').toString().trim().toLowerCase();
+        (data['engineerId'] ?? data['assignedStaffId'] ?? data['userId'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
     final docHelperName =
         (data['helperName'] ?? data['Helper1'] ?? '').toString().trim().toLowerCase();
 
+    final type = (data['type'] ?? data['notificationType'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final isReminder =
+        type == 'product_renewal_reminder' ||
+        (data['reminderId'] ?? '').toString().trim().isNotEmpty;
+
     if (docEngName.isEmpty && docEngId.isEmpty && docHelperName.isEmpty) {
-      return true;
+      return !isReminder;
     }
     if (cleanUser.isNotEmpty &&
         (docEngName == cleanUser || docHelperName == cleanUser)) {
@@ -1752,6 +1768,9 @@ class _EngineerPageState extends State<EngineerPage> {
               if (type == 'test' || title.contains('test notification')) {
                 continue;
               }
+              final remId = (data['reminderId'] ?? '').toString().trim();
+              final isReminder =
+                  type == 'product_renewal_reminder' || remId.isNotEmpty;
               if (data['processed'] == true) continue;
               if (!_matchesCurrentEngineer(data)) continue;
 
@@ -1765,15 +1784,41 @@ class _EngineerPageState extends State<EngineerPage> {
               }
 
               final bookingId = extractNotificationTicketId(data);
-              if (bookingId.isEmpty) continue;
+              if (bookingId.isEmpty && !isReminder) continue;
 
               final dedupKey = (data['eventId'] ??
+                      (isReminder && remId.isNotEmpty
+                          ? 'rem_${remId}_${data['scheduleId'] ?? ''}'
+                          : null) ??
                       data['notificationId'] ??
                       '${bookingId}_${type}_${data['body'] ?? ''}')
                   .toString();
-              if (NotificationService.instance.checkAndMarkRecentEvent(
+              if (NotificationService.instance.checkAndMarkRecentDialogEvent(
                 dedupKey,
               )) {
+                continue;
+              }
+
+              if (isReminder) {
+                if (!mounted) continue;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+                    return;
+                  }
+                  _showNotificationDialog({
+                    ...data,
+                    'docId': docId,
+                    'type': type ?? 'product_renewal_reminder',
+                    'reminderId': remId,
+                    'title': data['title'] ?? 'Reminder Alert',
+                    'body': data['body'] ?? '',
+                  });
+                });
+                FirestoreService.instance
+                    .collection('notifications')
+                    .doc(docId)
+                    .update({'processed': true})
+                    .catchError((_) {});
                 continue;
               }
 
@@ -1847,6 +1892,7 @@ class _EngineerPageState extends State<EngineerPage> {
       if (!_matchesCurrentEngineer(message.data)) return;
 
       final bookingId = extractNotificationTicketId(message.data);
+      final remId = (message.data['reminderId'] ?? '').toString().trim();
       final type =
           (message.data['type'] ?? message.data['notificationType'] ?? 'notification')
               .toString();
@@ -1855,10 +1901,15 @@ class _EngineerPageState extends State<EngineerPage> {
           message.notification?.title ?? message.data['title'] ?? 'Notification';
 
       final dedupKey = (message.data['eventId'] ??
+              (remId.isNotEmpty
+                  ? 'rem_${remId}_${message.data['scheduleId'] ?? ''}'
+                  : null) ??
               message.data['notificationId'] ??
               '${bookingId}_${type}_$body')
           .toString();
-      if (NotificationService.instance.checkAndMarkRecentEvent(dedupKey)) {
+      if (NotificationService.instance.checkAndMarkRecentDialogEvent(
+        dedupKey,
+      )) {
         return;
       }
 
@@ -1921,11 +1972,53 @@ class _EngineerPageState extends State<EngineerPage> {
     }
   }
 
+  Future<void> _openReminderFromNotification(
+    Map<String, dynamic> data,
+  ) async {
+    final remId = (data['reminderId'] ?? '').toString().trim();
+    final docId =
+        (data['docId'] ?? data['notificationId'] ?? data['eventId'] ?? '')
+            .toString()
+            .trim();
+    if (docId.isNotEmpty) {
+      FirestoreService.instance
+          .collection('notifications')
+          .doc(docId)
+          .update({'seen': true, 'processed': true})
+          .catchError((_) {});
+    }
+
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EngineerReminderDetailScreen(
+          reminderId: remId,
+          engineerName: widget.userName,
+          engineerId:
+              _engineerUserId.isNotEmpty ? _engineerUserId : widget.userId,
+          fallbackTitle: data['title']?.toString(),
+          fallbackBody: data['body']?.toString(),
+          fallbackCustomerName: data['customerName']?.toString(),
+          fallbackDueDate: data['dueDate']?.toString(),
+        ),
+      ),
+    );
+  }
+
   void _handleInitialNotification() {
     if (widget.notificationData != null) {
       final data = widget.notificationData!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        final type = (data['type'] ?? data['notificationType'] ?? '')
+            .toString()
+            .toLowerCase();
+        final remId = (data['reminderId'] ?? '').toString().trim();
+        if (type == 'product_renewal_reminder' || remId.isNotEmpty) {
+          _openReminderFromNotification(data);
+          return;
+        }
         final bookingId = extractNotificationTicketId(data);
         if (bookingId.isNotEmpty) {
           _openTicketFromNotification(data);
@@ -1953,6 +2046,8 @@ class _EngineerPageState extends State<EngineerPage> {
       case 'ticket_updated':
       case 'status_update':
         return 'Ticket Updated';
+      case 'product_renewal_reminder':
+        return 'Reminder Alert';
       default:
         return 'Notification';
     }
@@ -1961,6 +2056,9 @@ class _EngineerPageState extends State<EngineerPage> {
   void _showNotificationDialog(Map<String, dynamic> data) async {
     final isCancelled = data['type'] == 'ticket_cancelled';
     final bookingId = extractNotificationTicketId(data);
+    final remId = (data['reminderId'] ?? '').toString().trim();
+    final isReminder =
+        data['type'] == 'product_renewal_reminder' || remId.isNotEmpty;
     final dialogTitle = _resolveDialogTitle(data);
 
     // Show in-app dialog
@@ -2034,13 +2132,18 @@ class _EngineerPageState extends State<EngineerPage> {
                   data['visitNotes'].toString(),
                 ),
               ],
+              if (data['dueDate'] != null &&
+                  data['dueDate'].toString().trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _buildNotificationItem('Due Date', data['dueDate'].toString()),
+              ],
               if (data['body'] != null &&
                   data['body'].toString().trim().isNotEmpty) ...[
                 const SizedBox(height: 8),
                 _buildNotificationItem('Message', data['body'].toString()),
               ],
               const SizedBox(height: 20),
-              if (bookingId.isNotEmpty)
+              if (isReminder || bookingId.isNotEmpty)
                 Row(
                   children: [
                     Expanded(
@@ -2069,7 +2172,11 @@ class _EngineerPageState extends State<EngineerPage> {
                       child: ElevatedButton(
                         onPressed: () {
                           Navigator.pop(dialogContext);
-                          _openTicketFromNotification(data);
+                          if (isReminder) {
+                            _openReminderFromNotification(data);
+                          } else {
+                            _openTicketFromNotification(data);
+                          }
                         },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: ProfessionalTheme.primary(context),
@@ -2079,7 +2186,7 @@ class _EngineerPageState extends State<EngineerPage> {
                           padding: const EdgeInsets.symmetric(vertical: 14),
                         ),
                         child: Text(
-                          'View Ticket',
+                          isReminder ? 'View Reminder' : 'View Ticket',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2469,12 +2576,14 @@ class _EngineerPageState extends State<EngineerPage> {
     final tenantId = ThemeService.instance.databaseName;
     final primaryColor = Theme.of(context).primaryColor;
 
+    final effectiveEngId =
+        _engineerUserId.isNotEmpty ? _engineerUserId : widget.userId;
     return StreamBuilder<int>(
       stream: NotificationService.instance
           .getUnreadEngineerNotificationsCountStream(
         tenantId,
         engineerName: widget.userName,
-        engineerId: widget.userId,
+        engineerId: effectiveEngId,
       ),
       builder: (context, snapshot) {
         final unreadCount = snapshot.data ?? 0;
@@ -2485,7 +2594,7 @@ class _EngineerPageState extends State<EngineerPage> {
               MaterialPageRoute(
                 builder: (_) => EngineerNotificationsPage(
                   engineerName: widget.userName,
-                  engineerId: widget.userId,
+                  engineerId: effectiveEngId,
                   userEmail: widget.userEmail,
                 ),
               ),

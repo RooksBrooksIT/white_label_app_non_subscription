@@ -449,6 +449,17 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
         // Deduplicate tokens
         tokens = Array.from(new Set(tokens)).filter(Boolean);
 
+        if (payload._excludeTokens instanceof Set) {
+            tokens = tokens.filter((t) => !payload._excludeTokens.has(t));
+            for (const t of tokens) {
+                payload._excludeTokens.add(t);
+            }
+            if (tokens.length === 0) {
+                console.log(`[FCM DEDUP] Skipping duplicate token(s) already notified for ${userId} (${role})`);
+                return { attempted: 0, sentCount: 0, failedCount: 0, noTokens: false, deduped: true, errors: [] };
+            }
+        }
+
         if (tokens.length === 0) {
             console.warn(`[WARN] No FCM tokens found for ${userId} (${role}) in ${tenantId}/${appId}`);
             return { attempted: 0, sentCount: 0, failedCount: 0, noTokens: true, errors: [] };
@@ -486,6 +497,7 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
         const channelId = (payload.data && (payload.data.type === "subscription_expiry" || payload.data.type === "plan_expired" || payload.data.type === "invoice"))
             ? "subscription_channel"
             : "servnex_channel";
+        const collapseTag = String(fcmData.eventId || fcmData.notificationId || "").trim().slice(0, 64);
 
         const errors = [];
         const sendPromises = tokens.map(async (regToken) => {
@@ -506,9 +518,11 @@ async function sendNotification(tenantId, appId, role, userId, payload) {
                         defaultSound: true,
                         defaultVibrateTimings: true,
                         clickAction: "FLUTTER_NOTIFICATION_CLICK",
+                        ...(collapseTag ? { tag: collapseTag } : {}),
                     },
                 },
                 apns: {
+                    ...(collapseTag ? { headers: { "apns-collapse-id": collapseTag } } : {}),
                     payload: {
                         aps: {
                             contentAvailable: true,

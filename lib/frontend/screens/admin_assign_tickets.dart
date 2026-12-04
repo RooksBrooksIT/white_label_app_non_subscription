@@ -72,9 +72,13 @@ class _CreateTicketsState extends State<CreateTickets> {
   String deviceCondition = '';
   final TextEditingController _messageController = TextEditingController();
   final TextEditingController _descriptionController = TextEditingController();
+  static const String _customConditionOption = 'Custom / Other';
+
   final TextEditingController _customDeviceTypeController =
       TextEditingController();
   final TextEditingController _customDeviceBrandController =
+      TextEditingController();
+  final TextEditingController _customDeviceConditionController =
       TextEditingController();
 
   // Dynamic Lists fetched from backend configuration
@@ -85,7 +89,13 @@ class _CreateTicketsState extends State<CreateTickets> {
     'Partially working',
     'Display Problem',
     'Not working',
+    _customConditionOption,
   ];
+
+  String get _resolvedDeviceCondition =>
+      deviceCondition == _customConditionOption
+      ? _customDeviceConditionController.text.trim()
+      : deviceCondition;
   final List<String> jobTypes = ['Service', 'Delivery'];
 
   bool _isDeviceTypesLoading = true;
@@ -121,6 +131,9 @@ class _CreateTicketsState extends State<CreateTickets> {
   final TextEditingController _reminderDaysBeforeController =
       TextEditingController(text: '1');
   ReminderTicketContext? _createdTicketContext;
+  StreamSubscription<Map<String, dynamic>?>? _subscriptionStatusSubscription;
+  RemindersAccessResult? _remindersAccess;
+  bool _isCheckingRemindersAccess = true;
 
   @override
   void initState() {
@@ -129,6 +142,7 @@ class _CreateTicketsState extends State<CreateTickets> {
     _fetchGlobalDeviceBrands();
     _fetchRegisteredStaff();
     _fetchPreviewNextCustomerId();
+    _initRemindersAccessListener();
 
     // Real-time synchronization: listen for admin changes to device configurations
     _devicesSubscription = FirestoreService.instance
@@ -171,6 +185,7 @@ class _CreateTicketsState extends State<CreateTickets> {
   void dispose() {
     _devicesSubscription?.cancel();
     _deviceDetailsSubscription?.cancel();
+    _subscriptionStatusSubscription?.cancel();
     _customerIdController.dispose();
     _customerNameController.dispose();
     _mobileNumberController.dispose();
@@ -180,6 +195,7 @@ class _CreateTicketsState extends State<CreateTickets> {
     _descriptionController.dispose();
     _customDeviceTypeController.dispose();
     _customDeviceBrandController.dispose();
+    _customDeviceConditionController.dispose();
     _helperReasonController.dispose();
     _visitNotesController.dispose();
     _reminderDaysBeforeController.dispose();
@@ -188,6 +204,38 @@ class _CreateTicketsState extends State<CreateTickets> {
   }
 
   // --- ATOMIC FIRESTORE COUNTERS ---
+
+  Future<void> _initRemindersAccessListener() async {
+    final tenantId = await ReminderService.instance.resolveTenantId();
+    if (!mounted) return;
+    if (tenantId.isEmpty) {
+      setState(() {
+        _remindersAccess = const RemindersAccessResult(
+          eligible: false,
+          status: 'inactive',
+          reason:
+              'Active Platinum subscription or 7-Day Free Trial is required to use Reminders.',
+        );
+        _configureReminderAfterCreate = false;
+        _isCheckingRemindersAccess = false;
+      });
+      return;
+    }
+
+    _subscriptionStatusSubscription = FirestoreService.instance
+        .streamTenantSubscription(tenantId)
+        .listen((subData) {
+          final result = ReminderService.evaluateSubscriptionMap(subData);
+          if (!mounted) return;
+          setState(() {
+            _remindersAccess = result;
+            _isCheckingRemindersAccess = false;
+            if (!result.eligible) {
+              _configureReminderAfterCreate = false;
+            }
+          });
+        });
+  }
 
   Future<void> _fetchPreviewNextCustomerId() async {
     try {
@@ -594,9 +642,47 @@ class _CreateTicketsState extends State<CreateTickets> {
     }
   }
 
+  bool _isSameStaffMember({
+    String? nameA,
+    String? idA,
+    String? nameB,
+    String? idB,
+  }) {
+    final cleanIdA = (idA ?? '').trim();
+    final cleanIdB = (idB ?? '').trim();
+    if (cleanIdA.isNotEmpty && cleanIdB.isNotEmpty && cleanIdA == cleanIdB) {
+      return true;
+    }
+    final cleanNameA = (nameA ?? '').trim().toLowerCase();
+    final cleanNameB = (nameB ?? '').trim().toLowerCase();
+    return cleanNameA.isNotEmpty &&
+        cleanNameB.isNotEmpty &&
+        cleanNameA == cleanNameB;
+  }
+
+  bool get _hasDuplicateEngineerAndHelper => _isSameStaffMember(
+    nameA: _selectedEngineer,
+    idA: _selectedEngineerId,
+    nameB: _selectedHelper,
+    idB: _selectedHelperId,
+  );
+
   // --- SUBMIT FINAL TICKET TRANSACTION ---
 
   Future<void> _handleFinalTicketCreation() async {
+    if (_hasDuplicateEngineerAndHelper) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Primary Engineer and Helper cannot be the same engineer.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
     setState(() {
       _isSubmitting = true;
     });
@@ -705,7 +791,9 @@ class _CreateTicketsState extends State<CreateTickets> {
         'deviceType': actualDeviceType,
         'DeviceName': actualDeviceType,
         'deviceBrand': actualDeviceBrand,
-        'deviceCondition': jobType == 'Service' ? deviceCondition : 'N/A',
+        'deviceCondition': jobType == 'Service'
+            ? _resolvedDeviceCondition
+            : 'N/A',
         'message': issueDescriptionText,
         'issueDescription': issueDescriptionText,
         'adminStatus': assignedStatus,
@@ -785,10 +873,13 @@ class _CreateTicketsState extends State<CreateTickets> {
         };
       }
 
+      final bool canConfigureReminder =
+          (_remindersAccess?.eligible ?? false) &&
+          _configureReminderAfterCreate;
       final int reminderDaysBefore =
           int.tryParse(_reminderDaysBeforeController.text.trim()) ?? 0;
       DateTime? reminderScheduledAt;
-      if (_configureReminderAfterCreate &&
+      if (canConfigureReminder &&
           _reminderDate != null &&
           _reminderTime != null) {
         reminderScheduledAt = DateTime(
@@ -959,7 +1050,7 @@ class _CreateTicketsState extends State<CreateTickets> {
         _currentStep = 5; // Success step
       });
 
-      if (_configureReminderAfterCreate && reminderScheduledAt != null) {
+      if (canConfigureReminder && reminderScheduledAt != null) {
         try {
           final now = DateTime.now();
           final advanceAt = reminderScheduledAt.subtract(
@@ -2157,10 +2248,24 @@ class _CreateTicketsState extends State<CreateTickets> {
                     (value) {
                       setState(() {
                         deviceCondition = value ?? '';
+                        if (deviceCondition != _customConditionOption) {
+                          _customDeviceConditionController.clear();
+                        }
                       });
                     },
                     value: deviceCondition.isNotEmpty ? deviceCondition : null,
                   ),
+                  if (deviceCondition == _customConditionOption)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: _buildTextField(
+                        'Custom Device Condition',
+                        'Enter device condition',
+                        Icons.build_circle_outlined,
+                        _customDeviceConditionController,
+                        required: true,
+                      ),
+                    ),
                 ],
 
                 const SizedBox(height: 16),
@@ -2242,6 +2347,16 @@ class _CreateTicketsState extends State<CreateTickets> {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                         content: Text('Please select a Device Condition'),
+                      ),
+                    );
+                    return;
+                  }
+                  if (jobType == 'Service' &&
+                      deviceCondition == _customConditionOption &&
+                      _customDeviceConditionController.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please enter custom Device Condition'),
                       ),
                     );
                     return;
@@ -2413,6 +2528,11 @@ class _CreateTicketsState extends State<CreateTickets> {
                                   orElse: () => {},
                                 );
                                 _selectedEngineerId = matched['id'] as String?;
+                                if (_hasDuplicateEngineerAndHelper) {
+                                  _selectedHelper = null;
+                                  _selectedHelperId = null;
+                                  _helperReasonController.clear();
+                                }
                               } else {
                                 _selectedEngineerId = null;
                               }
@@ -2429,266 +2549,355 @@ class _CreateTicketsState extends State<CreateTickets> {
         const SizedBox(height: 14),
 
         // 2. Assign Helper
-        _buildReviewCard(
-          title: '2. Assign Helper',
-          icon: Icons.group_rounded,
-          children: [
-            // Helper Assignment Section
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        Builder(
+          builder: (context) {
+            final eligibleHelpers = _registeredStaff
+                .where(
+                  (staff) => !_isSameStaffMember(
+                    nameA: staff['username']?.toString(),
+                    idA: staff['id']?.toString(),
+                    nameB: _selectedEngineer,
+                    idB: _selectedEngineerId,
+                  ),
+                )
+                .toList();
+            final effectiveSelectedHelper =
+                (_selectedHelper != null &&
+                    eligibleHelpers.any(
+                      (s) => s['username'] == _selectedHelper,
+                    ))
+                ? _selectedHelper
+                : null;
+
+            return _buildReviewCard(
+              title: '2. Assign Helper',
+              icon: Icons.group_rounded,
               children: [
-                Row(
+                // Helper Assignment Section
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.group_rounded, size: 16, color: primaryColor),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Helper Assignment',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _isLoadingStaff
-                    ? const SizedBox.shrink()
-                    : Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                    Row(
+                      children: [
+                        Icon(Icons.group_rounded, size: 16, color: primaryColor),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Helper Assignment',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
                         ),
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _selectedHelper,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            border: InputBorder.none,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            prefixIcon: Icon(
-                              Icons.handshake_rounded,
-                              color: primaryColor,
-                              size: 20,
-                            ),
-                          ),
-                          hint: const Text(
-                            'Select Helper (Optional)',
-                            style: TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 13,
-                            ),
-                          ),
-                          dropdownColor: Colors.white,
-                          icon: Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            color: primaryColor,
-                          ),
-                          items: [
-                            const DropdownMenuItem<String>(
-                              value: null,
-                              child: Text(
-                                'None / No Helper',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: Color(0xFF64748B),
-                                  fontWeight: FontWeight.w500,
-                                ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _isLoadingStaff
+                        ? const SizedBox.shrink()
+                        : Container(
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFFE2E8F0),
                               ),
                             ),
-                            ..._registeredStaff.map((staff) {
-                              final name = staff['username'] as String;
-                              final spec = staff['specialization'] as String;
-                              return DropdownMenuItem<String>(
-                                value: name,
-                                child: Text(
-                                  spec.isNotEmpty ? '$name ($spec)' : name,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF0F172A),
+                            child: DropdownButtonFormField<String>(
+                              key: ValueKey(
+                                'helper_${_selectedEngineerId ?? ""}_${_selectedEngineer ?? ""}_${effectiveSelectedHelper ?? ""}',
+                              ),
+                              initialValue: effectiveSelectedHelper,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
+                                prefixIcon: Icon(
+                                  Icons.handshake_rounded,
+                                  color: primaryColor,
+                                  size: 20,
+                                ),
+                              ),
+                              hint: const Text(
+                                'Select Helper (Optional)',
+                                style: TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 13,
+                                ),
+                              ),
+                              dropdownColor: Colors.white,
+                              icon: Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                color: primaryColor,
+                              ),
+                              items: [
+                                const DropdownMenuItem<String>(
+                                  value: null,
+                                  child: Text(
+                                    'None / No Helper',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: Color(0xFF64748B),
+                                      fontWeight: FontWeight.w500,
+                                    ),
                                   ),
                                 ),
-                              );
-                            }),
-                          ],
-                          onChanged: (val) {
-                            setState(() {
-                              _selectedHelper = val;
-                              if (val != null) {
-                                final matched = _registeredStaff.firstWhere(
-                                  (s) => s['username'] == val,
-                                  orElse: () => {},
-                                );
-                                _selectedHelperId = matched['id'] as String?;
-                              } else {
-                                _selectedHelperId = null;
-                              }
-                            });
-                          },
-                        ),
-                      ),
-              ],
-            ),
-
-            if (_selectedHelper != null && _selectedHelper!.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _helperReasonController,
-                decoration: InputDecoration(
-                  labelText: 'Helper Instructions / Reason (Optional)',
-                  hintText: 'e.g. Assistance required with heavy equipment',
-                  labelStyle: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF64748B),
-                  ),
-                  hintStyle: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF94A3B8),
-                  ),
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide(color: primaryColor, width: 2),
-                  ),
-                ),
-              ),
-            ],
-
-            if (_selectedEngineer != null &&
-                _selectedHelper != null &&
-                _selectedEngineer!.isNotEmpty &&
-                _selectedEngineer == _selectedHelper) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFFDE68A)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.info_outline_rounded,
-                      size: 16,
-                      color: Color(0xFFD97706),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '$_selectedEngineer is selected as both Primary Engineer and Helper. A single unified assignment notification will be sent.',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF92400E),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
+                                ...eligibleHelpers.map((staff) {
+                                  final name = staff['username'] as String;
+                                  final spec = staff['specialization'] as String;
+                                  return DropdownMenuItem<String>(
+                                    value: name,
+                                    child: Text(
+                                      spec.isNotEmpty ? '$name ($spec)' : name,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                              onChanged: (val) {
+                                final matched = val != null
+                                    ? eligibleHelpers.firstWhere(
+                                        (s) => s['username'] == val,
+                                        orElse: () => {},
+                                      )
+                                    : <String, dynamic>{};
+                                final matchedId = matched['id'] as String?;
+                                if (_isSameStaffMember(
+                                  nameA: val,
+                                  idA: matchedId,
+                                  nameB: _selectedEngineer,
+                                  idB: _selectedEngineerId,
+                                )) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Primary Engineer and Helper cannot be the same engineer.',
+                                      ),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                  setState(() {
+                                    _selectedHelper = null;
+                                    _selectedHelperId = null;
+                                    _helperReasonController.clear();
+                                  });
+                                  return;
+                                }
+                                setState(() {
+                                  _selectedHelper = val;
+                                  if (val != null) {
+                                    _selectedHelperId = matchedId;
+                                  } else {
+                                    _selectedHelperId = null;
+                                    _helperReasonController.clear();
+                                  }
+                                });
+                              },
+                            ),
+                          ),
                   ],
                 ),
-              ),
-            ],
 
-          ],
+                if (effectiveSelectedHelper != null &&
+                    effectiveSelectedHelper.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _helperReasonController,
+                    decoration: InputDecoration(
+                      labelText: 'Helper Instructions / Reason (Optional)',
+                      hintText: 'e.g. Assistance required with heavy equipment',
+                      labelStyle: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF64748B),
+                      ),
+                      hintStyle: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF94A3B8),
+                      ),
+                      filled: true,
+                      fillColor: const Color(0xFFF8FAFC),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: primaryColor, width: 2),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
         ),
 
         const SizedBox(height: 14),
 
         // 3. Reminder
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: _configureReminderAfterCreate
-                  ? primaryColor.withValues(alpha: 0.45)
-                  : const Color(0xFFE2E8F0),
-              width: _configureReminderAfterCreate ? 1.5 : 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.02),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
+        Builder(
+          builder: (context) {
+            final isRemindersEligible = _remindersAccess?.eligible ?? false;
+            final isReminderEnabled =
+                isRemindersEligible && _configureReminderAfterCreate;
+            final lockReason =
+                _remindersAccess?.reason ??
+                'Reminders require an active Platinum subscription or 7-Day Free Trial.';
+
+            return Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isReminderEnabled
+                      ? primaryColor.withValues(alpha: 0.45)
+                      : const Color(0xFFE2E8F0),
+                  width: isReminderEnabled ? 1.5 : 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.02),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-            ],
-          ),
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              InkWell(
-                onTap: () {
-                  setState(() {
-                    _configureReminderAfterCreate =
-                        !_configureReminderAfterCreate;
-                    if (_configureReminderAfterCreate) {
-                      _reminderDate ??= DateTime.now().add(
-                        const Duration(days: 7),
-                      );
-                      _reminderTime ??= const TimeOfDay(hour: 10, minute: 0);
-                    }
-                  });
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.notifications_active_rounded,
-                      size: 18,
-                      color: primaryColor,
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  InkWell(
+                    onTap: !isRemindersEligible
+                        ? null
+                        : () {
+                            setState(() {
+                              _configureReminderAfterCreate =
+                                  !_configureReminderAfterCreate;
+                              if (_configureReminderAfterCreate) {
+                                _reminderDate ??= DateTime.now().add(
+                                  const Duration(days: 7),
+                                );
+                                _reminderTime ??= const TimeOfDay(
+                                  hour: 10,
+                                  minute: 0,
+                                );
+                              }
+                            });
+                          },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          isRemindersEligible
+                              ? Icons.notifications_active_rounded
+                              : Icons.lock_outline_rounded,
+                          size: 18,
+                          color: isRemindersEligible
+                              ? primaryColor
+                              : const Color(0xFF4F46E5),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            '3. Reminder',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                        if (_isCheckingRemindersAccess)
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else if (!isRemindersEligible)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEEF2FF),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: const Color(
+                                  0xFF4F46E5,
+                                ).withValues(alpha: 0.28),
+                              ),
+                            ),
+                            child: const Text(
+                              'Platinum Only',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF4F46E5),
+                              ),
+                            ),
+                          )
+                        else
+                          Switch.adaptive(
+                            value: _configureReminderAfterCreate,
+                            activeThumbColor: primaryColor,
+                            activeTrackColor: primaryColor.withValues(
+                              alpha: 0.45,
+                            ),
+                            onChanged: (val) {
+                              setState(() {
+                                _configureReminderAfterCreate = val;
+                                if (val) {
+                                  _reminderDate ??= DateTime.now().add(
+                                    const Duration(days: 7),
+                                  );
+                                  _reminderTime ??= const TimeOfDay(
+                                    hour: 10,
+                                    minute: 0,
+                                  );
+                                }
+                              });
+                            },
+                          ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    const Expanded(
+                  ),
+                  if (!_isCheckingRemindersAccess && !isRemindersEligible) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
                       child: Text(
-                        '3. Reminder',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF0F172A),
+                        lockReason,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF64748B),
+                          height: 1.4,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                    Switch.adaptive(
-                      value: _configureReminderAfterCreate,
-                      activeThumbColor: primaryColor,
-                      activeTrackColor: primaryColor.withValues(alpha: 0.45),
-                      onChanged: (val) {
-                        setState(() {
-                          _configureReminderAfterCreate = val;
-                          if (val) {
-                            _reminderDate ??= DateTime.now().add(
-                              const Duration(days: 7),
-                            );
-                            _reminderTime ??= const TimeOfDay(
-                              hour: 10,
-                              minute: 0,
-                            );
-                          }
-                        });
-                      },
-                    ),
                   ],
-                ),
-              ),
-              if (_configureReminderAfterCreate) ...[
+                  if (isReminderEnabled) ...[
                 const SizedBox(height: 12),
                 const Divider(color: Color(0xFFF1F5F9), height: 1),
                 const SizedBox(height: 16),
@@ -3018,6 +3227,8 @@ class _CreateTicketsState extends State<CreateTickets> {
             ],
           ],
           ),
+        );
+          },
         ),
 
         const SizedBox(height: 24),
@@ -3059,6 +3270,17 @@ class _CreateTicketsState extends State<CreateTickets> {
               flex: 2,
               child: ElevatedButton.icon(
                 onPressed: () {
+                  if (_hasDuplicateEngineerAndHelper) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Primary Engineer and Helper cannot be the same engineer.',
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                    return;
+                  }
                   if (_configureReminderAfterCreate) {
                     if (_reminderDate == null || _reminderTime == null) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -3205,7 +3427,7 @@ class _CreateTicketsState extends State<CreateTickets> {
             _buildReviewRow('Device Brand', displayDeviceBrand),
             if (jobType == 'Service') ...[
               const Divider(color: Color(0xFFF1F5F9), height: 16),
-              _buildReviewRow('Condition', deviceCondition),
+              _buildReviewRow('Condition', _resolvedDeviceCondition),
               if (_messageController.text.isNotEmpty) ...[
                 const Divider(color: Color(0xFFF1F5F9), height: 16),
                 _buildReviewRow('Issue Details', _messageController.text),

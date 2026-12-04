@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../backend/brand_model_backend.dart';
 import '../../utils/responsive_wrapper.dart';
+import '../../widgets/compact_pagination_bar.dart';
 
 class BrandModelPage extends StatefulWidget {
   const BrandModelPage({super.key});
@@ -690,14 +691,16 @@ class _BrandModelPageState extends State<BrandModelPage> {
                       if (docs.isNotEmpty)
                         SafeArea(
                           top: false,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                            child: _buildPaginationFooter(
-                              totalCount: totalCount,
-                              totalPages: totalPages,
-                              startIndex: startIndex,
-                              endIndex: endIndex,
-                            ),
+                          child: CompactPaginationBar(
+                            currentPage: _currentPage,
+                            totalPages: totalPages,
+                            startIndex: startIndex,
+                            endIndex: endIndex,
+                            totalCount: totalCount,
+                            itemLabel: 'devices',
+                            primaryColor: primaryColor,
+                            onPageChanged: (p) =>
+                                setState(() => _currentPage = p),
                           ),
                         ),
                     ],
@@ -706,172 +709,6 @@ class _BrandModelPageState extends State<BrandModelPage> {
               ),
       ),
     );
-  }
-
-  Widget _buildPaginationFooter({
-    required int totalCount,
-    required int totalPages,
-    required int startIndex,
-    required int endIndex,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Text(
-            'Showing ${startIndex + 1}–$endIndex of $totalCount devices',
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFF64748B),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // Previous button
-                OutlinedButton.icon(
-                  onPressed: _currentPage > 1
-                      ? () => setState(() => _currentPage--)
-                      : null,
-                  icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                  label: const Text('Previous'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: primaryColor,
-                    disabledForegroundColor: const Color(0xFF94A3B8),
-                    side: BorderSide(
-                      color: _currentPage > 1
-                          ? const Color(0xFFCBD5E1)
-                          : const Color(0xFFE2E8F0),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-
-                // Page numbers
-                ..._buildPageNumbers(totalPages),
-
-                const SizedBox(width: 8),
-                // Next button
-                OutlinedButton.icon(
-                  onPressed: _currentPage < totalPages
-                      ? () => setState(() => _currentPage++)
-                      : null,
-                  icon: const Icon(Icons.chevron_right_rounded, size: 18),
-                  label: const Text('Next'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: primaryColor,
-                    disabledForegroundColor: const Color(0xFF94A3B8),
-                    side: BorderSide(
-                      color: _currentPage < totalPages
-                          ? const Color(0xFFCBD5E1)
-                          : const Color(0xFFE2E8F0),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  List<Widget> _buildPageNumbers(int totalPages) {
-    final List<Widget> buttons = [];
-    final List<int> pages = [];
-
-    if (totalPages <= 7) {
-      for (int i = 1; i <= totalPages; i++) {
-        pages.add(i);
-      }
-    } else {
-      pages.add(1);
-      int start = (_currentPage - 1).clamp(2, totalPages - 3);
-      int end = (_currentPage + 1).clamp(4, totalPages - 1);
-      for (int i = start; i <= end; i++) {
-        if (!pages.contains(i)) pages.add(i);
-      }
-      if (!pages.contains(totalPages)) pages.add(totalPages);
-    }
-
-    int lastPage = 0;
-    for (int p in pages) {
-      if (lastPage != 0 && p - lastPage > 1) {
-        buttons.add(
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              '...',
-              style: TextStyle(
-                color: Color(0xFF94A3B8),
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        );
-      }
-      final isSelected = p == _currentPage;
-      buttons.add(
-        InkWell(
-          onTap: () => setState(() => _currentPage = p),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: 36,
-            height: 36,
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            decoration: BoxDecoration(
-              color: isSelected ? primaryColor : const Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: isSelected ? primaryColor : const Color(0xFFE2E8F0),
-              ),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              '$p',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected ? Colors.white : const Color(0xFF334155),
-              ),
-            ),
-          ),
-        ),
-      );
-      lastPage = p;
-    }
-
-    return buttons;
   }
 
   Widget _centeredMessage(

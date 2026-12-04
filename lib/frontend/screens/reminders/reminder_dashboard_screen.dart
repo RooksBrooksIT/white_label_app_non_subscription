@@ -7,6 +7,7 @@ import 'package:subscription_rooks_app/models/reminder_model.dart';
 import 'package:subscription_rooks_app/services/reminder_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 
 enum _ReminderSortOption {
   dueDateAsc,
@@ -615,86 +616,16 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                   if (totalPages > 1)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: const Color(0xFFE2E8F0),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              OutlinedButton.icon(
-                                onPressed: safePage > 1
-                                    ? () => _goToPage(safePage - 1)
-                                    : null,
-                                icon: const Icon(
-                                  Icons.chevron_left_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('Previous'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: primaryColor,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFF8FAFC),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: const Color(0xFFE2E8F0),
-                                  ),
-                                ),
-                                child: Text(
-                                  'Page $safePage of $totalPages',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 12.5,
-                                    color: Color(0xFF0F172A),
-                                  ),
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: safePage < totalPages
-                                    ? () => _goToPage(safePage + 1)
-                                    : null,
-                                icon: const Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 18,
-                                ),
-                                iconAlignment: IconAlignment.end,
-                                label: const Text('Next'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: primaryColor,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 96),
+                        child: CompactPaginationBar(
+                          currentPage: safePage,
+                          totalPages: totalPages,
+                          startIndex: startIndex,
+                          endIndex: endIndex,
+                          totalCount: filtered.length,
+                          itemLabel: 'reminders',
+                          primaryColor: primaryColor,
+                          onPageChanged: _goToPage,
                         ),
                       ),
                     )

@@ -8,6 +8,7 @@
 
 "use strict";
 
+const crypto = require("crypto");
 const functions = require("firebase-functions/v1");
 const {HttpsError} = functions.https;
 const admin = require("firebase-admin");
@@ -304,17 +305,24 @@ async function checkTenantRemindersEligibility(tenantId, uid = null) {
     const expiresAt = getSubscriptionExpiryDate(subDocData);
     const now = new Date();
 
+    const rejectedStatuses = new Set(["expired", "inactive", "cancelled", "canceled", "revoked", "suspended", "failed"]);
+    const isRejectedStatus = rejectedStatuses.has(status);
     const isNotExpired = expiresAt ? expiresAt.getTime() > now.getTime() : status === "active";
-    const isActive = isNotExpired && (status === "active" || (expiresAt !== null && expiresAt.getTime() > now.getTime()));
+    const isActive = !isRejectedStatus &&
+        isNotExpired &&
+        (status === "active" || status === "trial" || status === "trialing" || (status === "" && expiresAt !== null && expiresAt.getTime() > now.getTime()));
 
     if (!isActive) {
+        const isTrialPlan = String(planName).toLowerCase().includes("trial");
         return {
             eligible: false,
             planName,
-            status: "expired",
+            status: isRejectedStatus && status !== "expired" ? status : "expired",
             expiresAt,
             corporateEmail: subDocData.corporateEmail || null,
-            reason: "Your subscription has expired. Renew or upgrade to Platinum to access Reminders.",
+            reason: isTrialPlan
+                ? "Your 7-Day Free Trial has expired or is inactive. Upgrade to an active Platinum subscription to continue using Reminders."
+                : "Your subscription is expired or inactive. An active Platinum subscription is required to use Reminders.",
         };
     }
 
@@ -325,7 +333,7 @@ async function checkTenantRemindersEligibility(tenantId, uid = null) {
             status: "active",
             expiresAt,
             corporateEmail: subDocData.corporateEmail || null,
-            reason: `Reminders are available only on the Platinum plan or during an active Free Trial. Your current plan is ${planName || "Standard"}.`,
+            reason: `Reminders are not included in your current ${planName || "Standard"} plan. Upgrade to an active Platinum subscription to access Reminders.`,
         };
     }
 
@@ -510,28 +518,56 @@ async function appendReminderHistory({
     });
 }
 
+function extractValidEmail(obj) {
+    if (!obj || typeof obj !== "object") return "";
+    for (const key of ["Email", "email", "userEmail", "mail"]) {
+        const val = String(obj[key] || "").trim();
+        if (val && val.includes("@")) return val;
+    }
+    return "";
+}
+
 /**
  * Resolves the assigned engineer or responsible staff recipient details.
  */
 async function resolveAssignedStaffRecipient(tenantId, appId = "data", assignedStaffId = "", assignedStaffName = "") {
     const staffId = String(assignedStaffId || "").trim();
-    const staffName = String(assignedStaffName || "").trim();
+    const rawStaffName = String(assignedStaffName || "").trim();
+    const lowerRaw = rawStaffName.toLowerCase();
+    const staffName = ["not assigned", "unassigned", "none", "n/a", "null"].includes(lowerRaw)
+        ? ""
+        : rawStaffName;
     if (!staffId && !staffName) return null;
+
+    let resolvedId = staffId;
+    let resolvedName = staffName;
+    let resolvedEmail = "";
+    let resolvedPhone = "";
+    let resolvedRole = "";
+    let isEngineer = false;
+
+    const applyUserRecord = (docId, d, defaultRole = "") => {
+        if (!d) return;
+        const role = String(d.role || defaultRole || "").toLowerCase().trim();
+        if (!resolvedId) resolvedId = docId;
+        if (!resolvedName) {
+            resolvedName = String(d.Username || d.name || d.email || "").trim();
+        }
+        if (!resolvedEmail) resolvedEmail = extractValidEmail(d);
+        if (!resolvedPhone) {
+            resolvedPhone = String(d.Phone || d.phone || "").trim();
+        }
+        if (!resolvedRole && role) resolvedRole = role;
+        if (role === "engineer" || defaultRole === "engineer") {
+            isEngineer = true;
+        }
+    };
 
     if (staffId) {
         try {
             const userDoc = await db.collection(tenantId).doc(appId).collection("users").doc(staffId).get();
             if (userDoc.exists) {
-                const d = userDoc.data() || {};
-                const role = String(d.role || "").toLowerCase().trim();
-                return {
-                    id: userDoc.id,
-                    name: String(d.name || staffName || d.email || "").trim(),
-                    email: String(d.email || "").trim(),
-                    phone: String(d.phone || "").trim(),
-                    role,
-                    isEngineer: role === "engineer",
-                };
+                applyUserRecord(userDoc.id, userDoc.data());
             }
         } catch (err) {
             console.warn(`[REMINDERS STAFF WARN] users lookup failed for ${staffId}:`, err.message);
@@ -540,58 +576,102 @@ async function resolveAssignedStaffRecipient(tenantId, appId = "data", assignedS
         try {
             const engDoc = await db.collection(tenantId).doc(appId).collection("EngineerLogin").doc(staffId).get();
             if (engDoc.exists) {
-                const d = engDoc.data() || {};
-                return {
-                    id: engDoc.id,
-                    name: String(d.Username || d.name || staffName || "").trim(),
-                    email: String(d.Email || d.email || "").trim(),
-                    phone: String(d.Phone || d.phone || "").trim(),
-                    role: "engineer",
-                    isEngineer: true,
-                };
+                applyUserRecord(engDoc.id, engDoc.data(), "engineer");
             }
         } catch (err) {
             console.warn(`[REMINDERS STAFF WARN] EngineerLogin doc lookup failed for ${staffId}:`, err.message);
         }
     }
 
-    if (staffName) {
+    const nameToMatch = resolvedName || staffName;
+    if (nameToMatch && (!resolvedEmail || !isEngineer)) {
+        const targetLower = nameToMatch.toLowerCase();
         try {
             const engQuery = await db.collection(tenantId).doc(appId)
                 .collection("EngineerLogin")
-                .where("Username", "==", staffName)
+                .where("Username", "==", nameToMatch)
                 .limit(1)
                 .get();
             if (!engQuery.empty) {
-                const doc = engQuery.docs[0];
-                const d = doc.data() || {};
-                return {
-                    id: doc.id,
-                    name: String(d.Username || d.name || staffName).trim(),
-                    email: String(d.Email || d.email || "").trim(),
-                    phone: String(d.Phone || d.phone || "").trim(),
-                    role: "engineer",
-                    isEngineer: true,
-                };
+                applyUserRecord(engQuery.docs[0].id, engQuery.docs[0].data(), "engineer");
+            } else {
+                const allEngSnap = await db.collection(tenantId).doc(appId)
+                    .collection("EngineerLogin")
+                    .limit(100)
+                    .get();
+                for (const doc of allEngSnap.docs) {
+                    const d = doc.data() || {};
+                    const candidate = String(d.Username || d.name || "").trim().toLowerCase();
+                    if (candidate && candidate === targetLower) {
+                        applyUserRecord(doc.id, d, "engineer");
+                        break;
+                    }
+                }
             }
         } catch (err) {
-            console.warn(`[REMINDERS STAFF WARN] EngineerLogin name lookup failed for ${staffName}:`, err.message);
+            console.warn(`[REMINDERS STAFF WARN] EngineerLogin name lookup failed for ${nameToMatch}:`, err.message);
         }
     }
 
+    if (nameToMatch && !resolvedEmail) {
+        const targetLower = nameToMatch.toLowerCase();
+        try {
+            const usersSnap = await db.collection(tenantId).doc(appId)
+                .collection("users")
+                .limit(100)
+                .get();
+            for (const doc of usersSnap.docs) {
+                const d = doc.data() || {};
+                const candName = String(d.Username || d.name || "").trim().toLowerCase();
+                const candEmail = String(d.email || "").trim().toLowerCase();
+                if ((candName && candName === targetLower) || (candEmail && candEmail === targetLower)) {
+                    applyUserRecord(doc.id, d);
+                    break;
+                }
+            }
+        } catch (err) {
+            console.warn(`[REMINDERS STAFF WARN] users name lookup failed for ${nameToMatch}:`, err.message);
+        }
+    }
+
+    if (staffId && !resolvedEmail) {
+        try {
+            const globalDoc = await db.collection("global_user_directory").doc(staffId).get();
+            if (globalDoc.exists) {
+                applyUserRecord(globalDoc.id, globalDoc.data());
+            }
+        } catch (_) {}
+    }
+
     return {
-        id: staffId,
-        name: staffName,
-        email: "",
-        phone: "",
-        role: "",
-        isEngineer: false,
+        id: resolvedId,
+        name: resolvedName,
+        email: resolvedEmail,
+        phone: resolvedPhone,
+        role: resolvedRole,
+        isEngineer,
     };
 }
 
 /**
+ * Builds a deterministic, collision-resistant idempotency key (<= 36 chars)
+ * for a single reminder schedule notification event and audience.
+ */
+function buildReminderEventId(tenantId, reminderId, scheduleEntry, audience = "admin") {
+    const schedDate = parseFlexibleDate(scheduleEntry?.scheduledAt);
+    const schedMs = schedDate ? schedDate.getTime() : "";
+    const schedId = String(scheduleEntry?.scheduleId || schedMs || "sched").trim();
+    const digest = crypto
+        .createHash("sha256")
+        .update(`${tenantId}|${reminderId}|${schedId}|${schedMs}|${audience}`)
+        .digest("hex")
+        .slice(0, 24);
+    return `rem_${audience}_${digest}`;
+}
+
+/**
  * Sends a single email directly via Nodemailer and records the delivery outcome in `mail`.
- * Uses status.state = "SENDING" while transmitting so processMailDocument will not duplicate it.
+ * Uses status.state = "SENDING" while transmitting and deterministic doc IDs so retries/processMailDocument will not duplicate it.
  */
 async function deliverEmailWithAudit({
     to,
@@ -603,7 +683,13 @@ async function deliverEmailWithAudit({
     tenantId,
     createSmtpTransporter,
 }) {
-    const mailRef = db.collection("mail").doc();
+    const cleanTo = String(to || "").trim().toLowerCase();
+    const mailDigest = crypto
+        .createHash("sha256")
+        .update(`${tenantId}|${reminderId}|${scheduleId}|${cleanTo}`)
+        .digest("hex")
+        .slice(0, 24);
+    const mailRef = db.collection("mail").doc(`rem_mail_${mailDigest}`);
     const baseDoc = {
         to,
         appName,
@@ -619,7 +705,23 @@ async function deliverEmailWithAudit({
         tenantId,
     };
 
-    await mailRef.set(baseDoc);
+    let alreadyClaimedState = null;
+    await db.runTransaction(async (tx) => {
+        const existing = await tx.get(mailRef);
+        if (existing.exists) {
+            const state = existing.data()?.status?.state;
+            if (state === "SENT" || state === "SENDING") {
+                alreadyClaimedState = state;
+                return;
+            }
+        }
+        tx.set(mailRef, baseDoc);
+    });
+
+    if (alreadyClaimedState) {
+        console.log(`[REMINDERS EMAIL IDEMPOTENT] Skipping duplicate email (${alreadyClaimedState}) to ${to} (mailDoc=${mailRef.id})`);
+        return { sent: alreadyClaimedState === "SENT", mailDocId: mailRef.id, error: null, deduped: true };
+    }
 
     try {
         const transporter = createSmtpTransporter();
@@ -712,7 +814,10 @@ async function dispatchScheduleNotifications({
     let pushDelivered = false;
     let inAppDelivered = false;
     let emailDelivered = false;
+    let orgEmailDelivered = false;
+    let staffEmailDelivered = false;
     let resolvedOrgEmail = "";
+    let resolvedStaffEmail = "";
     const errors = [];
     const notes = [];
 
@@ -727,14 +832,26 @@ async function dispatchScheduleNotifications({
             ].filter(Boolean);
             const alertBody = bodyParts.join(" | ");
 
-            const notifRef = await db.collection(tenantId)
+            const notificationsCol = db.collection(tenantId)
                 .doc(appId)
-                .collection("notifications")
-                .add({
+                .collection("notifications");
+            const adminEventId = buildReminderEventId(tenantId, reminderId, scheduleEntry, "admin");
+            const notifRef = notificationsCol.doc(adminEventId);
+            let adminCreatedNow = false;
+
+            await db.runTransaction(async (tx) => {
+                const existing = await tx.get(notifRef);
+                if (existing.exists) {
+                    return;
+                }
+                adminCreatedNow = true;
+                tx.set(notifRef, {
                     audience: "admin",
                     title: alertTitle,
                     body: alertBody,
                     type: "product_renewal_reminder",
+                    eventId: adminEventId,
+                    notificationId: adminEventId,
                     reminderId: String(reminderId),
                     scheduleId: String(scheduleEntry.scheduleId || ""),
                     mainCategory: reminderData.mainCategory || "",
@@ -749,6 +866,8 @@ async function dispatchScheduleNotifications({
                     timestamp: admin.firestore.FieldValue.serverTimestamp(),
                     createdAt: admin.firestore.FieldValue.serverTimestamp(),
                     additionalData: {
+                        eventId: adminEventId,
+                        notificationId: adminEventId,
                         reminderId: String(reminderId),
                         scheduleId: String(scheduleEntry.scheduleId || ""),
                         mainCategory: String(reminderData.mainCategory || ""),
@@ -757,42 +876,51 @@ async function dispatchScheduleNotifications({
                         screen: "reminder_detail",
                     },
                 });
-            inAppSaved = Boolean(notifRef && notifRef.id);
-            console.log(`[REMINDERS IN-APP] Saved admin notification ${notifRef.id} in ${tenantId}/${appId}`);
+            });
 
-            // Send Push Notifications to all registered admin device tokens
-            if (typeof getAdminTokenDocs === "function" && typeof sendNotification === "function") {
-                const adminDocs = await getAdminTokenDocs(tenantId, appId);
-                if (adminDocs.length === 0) {
-                    console.warn(`[REMINDERS PUSH WARN] No admin FCM token documents found in ${tenantId}/${appId}`);
-                    notes.push("In-app saved; no registered admin FCM device tokens for push");
-                } else {
-                    const fcmPayload = {
-                        notification: { title: alertTitle, body: alertBody },
-                        data: {
-                            type: "product_renewal_reminder",
-                            notificationType: "product_renewal_reminder",
-                            reminderId: String(reminderId),
-                            scheduleId: String(scheduleEntry.scheduleId || ""),
-                            mainCategory: String(reminderData.mainCategory || ""),
-                            customerName: String(customerName),
-                            dueDate: String(dueDateStr),
-                            tenantId: String(tenantId),
-                            role: "admin",
-                            screen: "reminder_detail",
-                        },
-                    };
-                    const pushResults = await Promise.all(
-                        adminDocs.map((tDoc) => sendNotification(tenantId, appId, "admin", tDoc.id, fcmPayload))
-                    );
-                    for (const pr of pushResults) {
-                        if (!pr) continue;
-                        pushAttemptedCount += Number(pr.attempted || 0);
-                        pushSentCount += Number(pr.sentCount || 0);
-                        if (Array.isArray(pr.errors) && pr.errors.length > 0) {
-                            errors.push(...pr.errors.map((e) => `Push failed: ${e}`));
+            inAppSaved = true;
+            if (!adminCreatedNow) {
+                console.log(`[REMINDERS IDEMPOTENT] Admin notification ${adminEventId} already exists; skipping duplicate in-app & FCM dispatch.`);
+            } else {
+                console.log(`[REMINDERS IN-APP] Saved admin notification ${notifRef.id} in ${tenantId}/${appId}`);
+
+                // Send Push Notifications to unique registered admin device tokens
+                if (typeof getAdminTokenDocs === "function" && typeof sendNotification === "function") {
+                    const adminDocs = await getAdminTokenDocs(tenantId, appId);
+                    if (adminDocs.length === 0) {
+                        console.warn(`[REMINDERS PUSH WARN] No admin FCM token documents found in ${tenantId}/${appId}`);
+                        notes.push("In-app saved; no registered admin FCM device tokens for push");
+                    } else {
+                        const sentAdminTokens = new Set();
+                        const fcmPayload = {
+                            notification: { title: alertTitle, body: alertBody },
+                            data: {
+                                type: "product_renewal_reminder",
+                                notificationType: "product_renewal_reminder",
+                                eventId: adminEventId,
+                                notificationId: adminEventId,
+                                reminderId: String(reminderId),
+                                scheduleId: String(scheduleEntry.scheduleId || ""),
+                                mainCategory: String(reminderData.mainCategory || ""),
+                                customerName: String(customerName),
+                                dueDate: String(dueDateStr),
+                                tenantId: String(tenantId),
+                                role: "admin",
+                                screen: "reminder_detail",
+                            },
+                            _excludeTokens: sentAdminTokens,
+                        };
+                        for (const tDoc of adminDocs) {
+                            const pr = await sendNotification(tenantId, appId, "admin", tDoc.id, fcmPayload);
+                            if (!pr) continue;
+                            pushAttemptedCount += Number(pr.attempted || 0);
+                            pushSentCount += Number(pr.sentCount || 0);
+                            if (Array.isArray(pr.errors) && pr.errors.length > 0) {
+                                errors.push(...pr.errors.map((e) => `Push failed: ${e}`));
+                            }
                         }
                     }
+                    await notifRef.update({ pushSentCount }).catch(() => {});
                 }
             }
 
@@ -802,23 +930,36 @@ async function dispatchScheduleNotifications({
                     `Assigned to ${assignedRecipient.name || "Engineer"}`,
                     ...bodyParts,
                 ].join(" | ");
-                const engNotifRef = await db.collection(tenantId)
-                    .doc(appId)
-                    .collection("notifications")
-                    .add({
+                const engEventId = buildReminderEventId(tenantId, reminderId, scheduleEntry, "engineer");
+                const engNotifRef = notificationsCol.doc(engEventId);
+                let engCreatedNow = false;
+
+                await db.runTransaction(async (tx) => {
+                    const existing = await tx.get(engNotifRef);
+                    if (existing.exists) {
+                        return;
+                    }
+                    engCreatedNow = true;
+                    tx.set(engNotifRef, {
                         audience: "engineer",
                         engineerName: assignedRecipient.name,
                         engineerId: assignedRecipient.id,
+                        assignedStaffId: String(reminderData.assignedStaffId || assignedRecipient.id || ""),
+                        assignedStaffName: String(reminderData.assignedStaffName || assignedRecipient.name || ""),
                         userId: assignedRecipient.id,
                         title: alertTitle,
                         body: engBody,
                         type: "product_renewal_reminder",
+                        eventId: engEventId,
+                        notificationId: engEventId,
                         reminderId: String(reminderId),
                         scheduleId: String(scheduleEntry.scheduleId || ""),
                         mainCategory: reminderData.mainCategory || "",
                         subcategory,
+                        itemName: String(itemName || ""),
                         customerName,
                         dueDate: dueDateStr,
+                        screen: "engineer_reminder_detail",
                         tenantId: String(tenantId),
                         seen: false,
                         fcmProcessed: true,
@@ -826,34 +967,57 @@ async function dispatchScheduleNotifications({
                         timestamp: admin.firestore.FieldValue.serverTimestamp(),
                         createdAt: admin.firestore.FieldValue.serverTimestamp(),
                         additionalData: {
+                            eventId: engEventId,
+                            notificationId: engEventId,
                             reminderId: String(reminderId),
                             scheduleId: String(scheduleEntry.scheduleId || ""),
                             engineerName: String(assignedRecipient.name || ""),
-                            screen: "reminder_detail",
+                            engineerId: String(assignedRecipient.id || ""),
+                            customerName: String(customerName || ""),
+                            itemName: String(itemName || ""),
+                            dueDate: String(dueDateStr || ""),
+                            mainCategory: String(reminderData.mainCategory || ""),
+                            subcategory: String(subcategory || ""),
+                            screen: "engineer_reminder_detail",
                         },
                     });
-                console.log(`[REMINDERS IN-APP] Saved engineer notification ${engNotifRef.id} for ${assignedRecipient.name}`);
+                });
 
-                if (typeof sendNotification === "function") {
-                    const engTargetId = assignedRecipient.name || assignedRecipient.id;
-                    const engPushRes = await sendNotification(tenantId, appId, "engineer", engTargetId, {
-                        notification: { title: alertTitle, body: engBody },
-                        data: {
-                            type: "product_renewal_reminder",
-                            notificationType: "product_renewal_reminder",
-                            reminderId: String(reminderId),
-                            scheduleId: String(scheduleEntry.scheduleId || ""),
-                            engineerName: String(assignedRecipient.name || ""),
-                            tenantId: String(tenantId),
-                            role: "engineer",
-                            screen: "engineer_dashboard",
-                        },
-                    });
-                    if (engPushRes) {
-                        pushAttemptedCount += Number(engPushRes.attempted || 0);
-                        pushSentCount += Number(engPushRes.sentCount || 0);
-                        if (Array.isArray(engPushRes.errors) && engPushRes.errors.length > 0) {
-                            errors.push(...engPushRes.errors.map((e) => `Engineer push failed: ${e}`));
+                if (!engCreatedNow) {
+                    console.log(`[REMINDERS IDEMPOTENT] Engineer notification ${engEventId} already exists; skipping duplicate dispatch.`);
+                } else {
+                    console.log(`[REMINDERS IN-APP] Saved engineer notification ${engNotifRef.id} for ${assignedRecipient.name}`);
+
+                    if (typeof sendNotification === "function") {
+                        const engTargetId = assignedRecipient.name || assignedRecipient.id;
+                        const engPushRes = await sendNotification(tenantId, appId, "engineer", engTargetId, {
+                            notification: { title: alertTitle, body: engBody },
+                            data: {
+                                type: "product_renewal_reminder",
+                                notificationType: "product_renewal_reminder",
+                                eventId: engEventId,
+                                notificationId: engEventId,
+                                reminderId: String(reminderId),
+                                scheduleId: String(scheduleEntry.scheduleId || ""),
+                                engineerName: String(assignedRecipient.name || ""),
+                                engineerId: String(assignedRecipient.id || ""),
+                                userId: String(assignedRecipient.id || ""),
+                                customerName: String(customerName || ""),
+                                itemName: String(itemName || ""),
+                                dueDate: String(dueDateStr || ""),
+                                mainCategory: String(reminderData.mainCategory || ""),
+                                subcategory: String(subcategory || ""),
+                                tenantId: String(tenantId),
+                                role: "engineer",
+                                screen: "engineer_reminder_detail",
+                            },
+                        });
+                        if (engPushRes) {
+                            pushAttemptedCount += Number(engPushRes.attempted || 0);
+                            pushSentCount += Number(engPushRes.sentCount || 0);
+                            if (Array.isArray(engPushRes.errors) && engPushRes.errors.length > 0) {
+                                errors.push(...engPushRes.errors.map((e) => `Engineer push failed: ${e}`));
+                            }
                         }
                     }
                 }
@@ -877,11 +1041,19 @@ async function dispatchScheduleNotifications({
             const orgEmail = reminderData.organizationEmail ||
                 await resolveOrganizationEmail(tenantId, reminderData.createdByUid || null, null);
             resolvedOrgEmail = String(orgEmail || "").trim();
+            const staffEmail = String(assignedRecipient?.email || "").trim();
+            const hasValidOrgEmail = Boolean(resolvedOrgEmail && resolvedOrgEmail.includes("@"));
+            const hasValidStaffEmail = Boolean(staffEmail && staffEmail.includes("@"));
+            if (hasValidStaffEmail) {
+                resolvedStaffEmail = staffEmail;
+            }
 
-            if (!resolvedOrgEmail || !resolvedOrgEmail.includes("@")) {
+            if (!hasValidOrgEmail) {
                 console.error(`[REMINDERS EMAIL ERROR] No valid organization email configured for tenant=${tenantId}, reminder=${reminderId}`);
                 errors.push("No organization email configured");
-            } else {
+            }
+
+            if (hasValidOrgEmail || hasValidStaffEmail) {
                 const startStr = reminderData.startDate
                     ? formatInTimezone(reminderData.startDate, offsetMinutes, false)
                     : "N/A";
@@ -896,7 +1068,7 @@ async function dispatchScheduleNotifications({
                     ["Start / Installation Date", startStr],
                     ["Expiry / Due Date", dueDateStr, "#DC2626"],
                     ["Scheduled Alert Time", scheduledStr],
-                    ifNonEmptyRow("Assigned Staff", reminderData.assignedStaffName),
+                    ifNonEmptyRow("Assigned Staff", assignedRecipient?.name || reminderData.assignedStaffName),
                     ifNonEmptyRow("Notes", reminderData.notes),
                 ].filter(Boolean);
 
@@ -926,45 +1098,62 @@ async function dispatchScheduleNotifications({
                     bodyHtml,
                     detailsTableHtml,
                     actionBadgeText: isFollowUp ? "Post-Expiry Follow-up" : "Reminder Alert",
-                    additionalFooterNote: "Open the Reminders module in ServNex to mark this item as Completed, Renewed, or Cancelled.",
+                    additionalFooterNote: "Open the Reminders module in ServNex to inspect or manage this reminder.",
                 });
 
                 const subject = `${isFollowUp ? "[Follow-up] " : "[Reminder] "}${title} — Due ${dueDateStr}`;
-                const orgMailRes = await deliverEmailWithAudit({
-                    to: resolvedOrgEmail,
-                    appName: branding.appName,
-                    subject,
-                    html: htmlContent,
-                    reminderId,
-                    scheduleId: scheduleEntry.scheduleId,
-                    tenantId,
-                    createSmtpTransporter,
-                });
+                const baseSchedKey = String(
+                    scheduleEntry.scheduleId ||
+                    parseFlexibleDate(scheduleEntry.scheduledAt)?.getTime() ||
+                    "sched"
+                ).trim();
 
-                emailDelivered = Boolean(orgMailRes.sent);
-                if (!orgMailRes.sent) {
-                    errors.push(`Email failed: ${orgMailRes.error || "SMTP send error"}`);
-                }
-
-                // Send copy to assigned responsible staff/engineer email if distinct
-                const staffEmail = String(assignedRecipient?.email || "").trim();
-                if (staffEmail && staffEmail.includes("@") && staffEmail.toLowerCase() !== resolvedOrgEmail.toLowerCase()) {
-                    const staffMailRes = await deliverEmailWithAudit({
-                        to: staffEmail,
+                if (hasValidOrgEmail) {
+                    const orgMailRes = await deliverEmailWithAudit({
+                        to: resolvedOrgEmail,
                         appName: branding.appName,
                         subject,
                         html: htmlContent,
                         reminderId,
-                        scheduleId: `${scheduleEntry.scheduleId}_staff`,
+                        scheduleId: baseSchedKey,
                         tenantId,
                         createSmtpTransporter,
                     });
-                    if (!staffMailRes.sent) {
-                        notes.push(`Staff email copy (${staffEmail}) failed: ${staffMailRes.error}`);
-                    } else {
-                        notes.push(`Staff email copy sent to ${staffEmail}`);
+
+                    orgEmailDelivered = Boolean(orgMailRes.sent);
+                    if (!orgMailRes.sent) {
+                        errors.push(`Org email failed: ${orgMailRes.error || "SMTP send error"}`);
                     }
                 }
+
+                // Send to assigned engineer / responsible staff if valid and distinct from organization email
+                if (hasValidStaffEmail) {
+                    if (hasValidOrgEmail && staffEmail.toLowerCase() === resolvedOrgEmail.toLowerCase()) {
+                        staffEmailDelivered = orgEmailDelivered;
+                        notes.push(`Staff email matches organization email (${staffEmail})`);
+                    } else {
+                        const staffMailRes = await deliverEmailWithAudit({
+                            to: staffEmail,
+                            appName: branding.appName,
+                            subject,
+                            html: htmlContent,
+                            reminderId,
+                            scheduleId: `${baseSchedKey}_staff`,
+                            tenantId,
+                            createSmtpTransporter,
+                        });
+                        staffEmailDelivered = Boolean(staffMailRes.sent);
+                        if (!staffMailRes.sent) {
+                            notes.push(`Staff email (${staffEmail}) failed: ${staffMailRes.error || "SMTP send error"}`);
+                        } else {
+                            notes.push(`Staff email sent to ${staffEmail}`);
+                        }
+                    }
+                } else if (assignedRecipient && (assignedRecipient.name || assignedRecipient.id)) {
+                    notes.push(`No email registered for assigned staff ${assignedRecipient.name || assignedRecipient.id}`);
+                }
+
+                emailDelivered = orgEmailDelivered || staffEmailDelivered;
             }
         } catch (err) {
             console.error(`[REMINDERS EMAIL ERROR] Unexpected failure for reminder=${reminderId}:`, err);
@@ -981,7 +1170,10 @@ async function dispatchScheduleNotifications({
         pushSentCount,
         pushAttemptedCount,
         emailDelivered,
+        orgEmailDelivered,
+        staffEmailDelivered,
         orgEmail: resolvedOrgEmail,
+        staffEmail: resolvedStaffEmail,
         assignedStaffName: assignedRecipient?.name || "",
         hasChannelError: (sendInApp && !inAppDelivered) || (sendEmail && !emailDelivered),
         errorMessage: allDiagnostics.length > 0 ? allDiagnostics.join("; ") : null,
@@ -1403,7 +1595,10 @@ module.exports = function createRemindersFunctions(deps) {
 
             console.log(`[REMINDERS SCHEDULER] Inspecting ${reminderDocs.length} active reminder(s).`);
 
+            const seenReminderPaths = new Set();
             for (const doc of reminderDocs) {
+                if (seenReminderPaths.has(doc.ref.path)) continue;
+                seenReminderPaths.add(doc.ref.path);
                 const pathParts = doc.ref.path.split("/");
                 const tenantId = pathParts[0];
                 const appId = pathParts[1] || "data";
@@ -1594,14 +1789,17 @@ module.exports = function createRemindersFunctions(deps) {
                                 action: isFailure ? "notification_failed" : "notification_sent",
                                 actorUid: "system",
                                 actorName: "Scheduler",
-                                details: `Scheduled alert (${schedTimeStr} IST): In-App=${res.inAppDelivered ? "Sent" : "No"}${res.pushSentCount > 0 ? ` (Push=${res.pushSentCount})` : ""}, Email=${res.emailDelivered ? "Sent" : "No"}${res.orgEmail ? ` -> ${res.orgEmail}` : ""}${res.assignedStaffName ? ` | Staff: ${res.assignedStaffName}` : ""}${res.errorMessage ? ` (${res.errorMessage})` : ""}`,
+                                details: `Scheduled alert (${schedTimeStr} IST): In-App=${res.inAppDelivered ? "Sent" : "No"}${res.pushSentCount > 0 ? ` (Push=${res.pushSentCount})` : ""}, Email=${res.emailDelivered ? "Sent" : "No"}${res.orgEmail ? ` -> ${res.orgEmail} (${res.orgEmailDelivered ? "Sent" : "Failed"})` : ""}${res.staffEmail ? `, StaffEmail -> ${res.staffEmail} (${res.staffEmailDelivered ? "Sent" : "Failed"})` : ""}${res.assignedStaffName ? ` | Staff: ${res.assignedStaffName}` : ""}${res.errorMessage ? ` (${res.errorMessage})` : ""}`,
                                 metadata: {
                                     scheduleId: entry.scheduleId,
                                     inAppDelivered: Boolean(res.inAppDelivered),
                                     pushDelivered: Boolean(res.pushDelivered),
                                     pushSentCount: Number(res.pushSentCount || 0),
                                     emailDelivered: Boolean(res.emailDelivered),
+                                    orgEmailDelivered: Boolean(res.orgEmailDelivered),
+                                    staffEmailDelivered: Boolean(res.staffEmailDelivered),
                                     orgEmail: res.orgEmail || "",
+                                    staffEmail: res.staffEmail || "",
                                     assignedStaffName: res.assignedStaffName || "",
                                     errorMessage: res.errorMessage || null,
                                 },

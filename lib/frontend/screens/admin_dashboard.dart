@@ -161,8 +161,15 @@ class _admindashboardState extends State<admindashboard> {
   }
 
   void _initAdminNotificationListener() async {
+    await _adminNotificationSubscription?.cancel();
+    _adminNotificationSubscription = null;
+    if (!mounted) return;
+
     final tenantId = ThemeService.instance.databaseName;
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+
+    bool isInitialSnapshot = true;
 
     _adminNotificationSubscription = FirestoreService.instance
         .collection('notifications', tenantId: tenantId)
@@ -173,6 +180,9 @@ class _admindashboardState extends State<admindashboard> {
           final List<String> shownNotificationIds =
               prefs.getStringList('shown_admin_notification_ids') ?? [];
           final Set<String> shownSet = Set<String>.from(shownNotificationIds);
+          final bool firstBatch = isInitialSnapshot;
+          isInitialSnapshot = false;
+          bool shownUpdated = false;
 
           for (var change in snapshot.docChanges) {
             if (change.type == DocumentChangeType.added) {
@@ -189,26 +199,94 @@ class _admindashboardState extends State<admindashboard> {
                   continue;
                 }
 
+                final dedupKey =
+                    NotificationService.buildNotificationDedupKey(
+                  data,
+                  fallbackId: docId,
+                );
+
                 // Skip if notification has already been shown on this device
-                if (shownSet.contains(docId)) {
+                if (shownSet.contains(docId) ||
+                    (dedupKey.isNotEmpty && shownSet.contains(dedupKey))) {
                   continue;
                 }
-                final body = data['body'] ?? '';
 
-                NotificationService.instance.showNotification(
+                final bool fcmProcessed = data['fcmProcessed'] == true;
+                final dynamic pushSentRaw = data['pushSentCount'];
+                final bool pushDispatchedToFcm =
+                    fcmProcessed &&
+                    (pushSentRaw is! num || pushSentRaw > 0);
+                final bool isAppForeground =
+                    WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed;
+
+                // Record IDs helper
+                void markShown() {
+                  shownSet.add(docId);
+                  if (dedupKey.isNotEmpty) {
+                    shownSet.add(dedupKey);
+                  }
+                  shownUpdated = true;
+                }
+
+                // Never re-pop already-delivered FCM notifications on initial load,
+                // while backgrounded, or when foreground FCM onMessage handles this device.
+                if (firstBatch && fcmProcessed) {
+                  markShown();
+                  continue;
+                }
+                if (fcmProcessed && !isAppForeground) {
+                  markShown();
+                  continue;
+                }
+                if (pushDispatchedToFcm &&
+                    NotificationService.instance.hasRegisteredToken) {
+                  markShown();
+                  continue;
+                }
+
+                // Skip stale notifications (> 2 minutes old)
+                final ts = data['timestamp'] ?? data['createdAt'];
+                if (ts is Timestamp) {
+                  final age = DateTime.now().difference(ts.toDate());
+                  if (age.inMinutes >= 2) {
+                    markShown();
+                    continue;
+                  }
+                }
+
+                final payloadMap =
+                    data.map((k, v) => MapEntry(k, v?.toString() ?? ''));
+                payloadMap['docId'] = docId;
+                payloadMap['notificationId'] =
+                    (payloadMap['notificationId']?.isNotEmpty ?? false)
+                        ? payloadMap['notificationId']!
+                        : docId;
+                if (dedupKey.isNotEmpty) {
+                  payloadMap['eventId'] =
+                      (payloadMap['eventId']?.isNotEmpty ?? false)
+                          ? payloadMap['eventId']!
+                          : dedupKey;
+                }
+
+                final body = data['body'] ?? '';
+                await NotificationService.instance.showNotification(
                   title: title,
                   body: body,
-                  data: data.map((k, v) => MapEntry(k, v?.toString() ?? '')),
+                  data: payloadMap,
                 );
 
                 // Store in SharedPreferences so reopening the app won't trigger local push again
-                shownSet.add(docId);
-                await prefs.setStringList(
-                  'shown_admin_notification_ids',
-                  shownSet.toList(),
-                );
+                markShown();
               }
             }
+          }
+
+          if (shownUpdated) {
+            final trimmed = shownSet.length > 300
+                ? shownSet.toList().sublist(shownSet.length - 300)
+                : shownSet.toList();
+            await prefs.setStringList('shown_admin_notification_ids', trimmed);
           }
         });
   }
@@ -330,6 +408,7 @@ class _admindashboardState extends State<admindashboard> {
                       subscriptionStatus = null;
                       remainingDays = null;
                       billingCycle = null;
+                      _hasRemindersFeature = false;
                     }
                   });
                 }

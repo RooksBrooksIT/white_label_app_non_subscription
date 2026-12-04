@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:intl/intl.dart';
+import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart'
+    show computeTicketPagination;
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 import '../../utils/responsive_wrapper.dart';
 
 class AdminViewBarcodeDetails extends StatefulWidget {
@@ -27,6 +30,8 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
       {};
   final Map<String, TextEditingController> _dateControllers = {};
   bool _isLoading = true;
+  static const int _pageSize = 10;
+  int _currentPage = 1;
 
   // ── Init / Dispose ────────────────────────────
   @override
@@ -100,6 +105,7 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
           return d;
         }).toList();
         _filteredData = _barcodeData;
+        _currentPage = 1;
         _isLoading = false;
       });
     } catch (e) {
@@ -111,6 +117,7 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
   void _filterData() {
     final q = _searchController.text.toLowerCase();
     setState(() {
+      _currentPage = 1;
       _filteredData = q.isEmpty
           ? _barcodeData
           : _barcodeData.where((item) {
@@ -366,13 +373,48 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
                   )
                 : _filteredData.isEmpty
                     ? _buildEmptyState()
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: _filteredData.length,
-                        itemBuilder: (ctx, i) =>
-                            _buildCard(_filteredData[i]),
+                    : Builder(
+                        builder: (context) {
+                          final pagination = computeTicketPagination(
+                            totalCount: _filteredData.length,
+                            pageSize: _pageSize,
+                            requestedPage: _currentPage,
+                          );
+                          final pagedData = _filteredData.sublist(
+                            pagination.startIndex,
+                            pagination.endIndex,
+                          );
+                          return ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                            itemCount: pagedData.length,
+                            itemBuilder: (ctx, i) => _buildCard(pagedData[i]),
+                          );
+                        },
                       ),
           ),
+          if (!_isLoading && _filteredData.isNotEmpty)
+            Builder(
+              builder: (context) {
+                final pagination = computeTicketPagination(
+                  totalCount: _filteredData.length,
+                  pageSize: _pageSize,
+                  requestedPage: _currentPage,
+                );
+                return SafeArea(
+                  top: false,
+                  child: CompactPaginationBar(
+                    currentPage: pagination.currentPage,
+                    totalPages: pagination.totalPages,
+                    startIndex: pagination.startIndex,
+                    endIndex: pagination.endIndex,
+                    totalCount: _filteredData.length,
+                    itemLabel: 'records',
+                    primaryColor: primaryColor,
+                    onPageChanged: (p) => setState(() => _currentPage = p),
+                  ),
+                );
+              },
+            ),
         ],
       ),
     ),
@@ -444,6 +486,14 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
                       data['productName']?.toString() ?? 'N/A'),
                   _infoRow(Icons.branding_watermark_rounded, 'Brand Name',
                       data['brandName']?.toString() ?? 'N/A'),
+                  if ((data['customerId']?.toString().trim().isNotEmpty ??
+                          false) &&
+                      data['customerId'].toString().trim().toLowerCase() !=
+                          'null' &&
+                      data['customerId'].toString().trim().toLowerCase() !=
+                          'n/a')
+                    _infoRow(Icons.badge_rounded, 'Customer ID',
+                        data['customerId'].toString().trim()),
                   _infoRow(Icons.phone_rounded, 'Customer Phone',
                       data['customerPhone']?.toString() ?? 'N/A'),
 
@@ -601,7 +651,12 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    data['barcode']?.toString() ?? 'N/A',
+                    (data['customerName']?.toString().trim().isNotEmpty ??
+                            false)
+                        ? data['customerName'].toString()
+                        : 'Unknown Customer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w800,
@@ -609,7 +664,9 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    data['customerName']?.toString() ?? 'Unknown Customer',
+                    data['barcode']?.toString() ?? 'N/A',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,

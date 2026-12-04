@@ -105,6 +105,32 @@ void main() {
       expect(matchesTicketStatusFilter(cancelled, 'Cancelled'), isTrue);
       expect(matchesTicketStatusFilter(cancelled, 'Assigned'), isFalse);
       expect(matchesTicketStatusFilter(spares, 'Others'), isTrue);
+      expect(
+        matchesTicketStatusFilter({'engineerStatus': 'In Progress'}, 'In Progress'),
+        isTrue,
+      );
+    });
+
+    test('prioritizes current/active tickets above Completed and Cancelled tickets while keeping descending order within groups', () {
+      final entries = <MapEntry<String, Map<String, dynamic>>>[
+        MapEntry('doc1', {'bookingId': 'S0005', 'engineerStatus': 'Completed'}),
+        MapEntry('doc2', {'bookingId': 'S0004', 'isCancelled': true, 'adminStatus': 'Cancelled'}),
+        MapEntry('doc3', {'bookingId': 'S0003', 'engineerStatus': 'Assigned'}),
+        MapEntry('doc4', {'bookingId': 'S0002', 'engineerStatus': 'In Progress'}),
+        MapEntry('doc5', {'bookingId': 'S0001'}), // Not Assigned
+        MapEntry('doc6', {'bookingId': 'D0006', 'adminStatus': 'Delivered', 'orderDelivered': true}),
+      ];
+
+      entries.sort((a, b) => compareTicketsCurrentFirst(a.value, a.key, b.value, b.key));
+      expect(
+        entries.map((e) => e.value['bookingId']).toList(),
+        ['S0003', 'S0002', 'S0001', 'S0005', 'S0004', 'D0006'],
+      );
+      expect(isCurrentActiveTicket({'engineerStatus': 'In Progress'}), isTrue);
+      expect(isCurrentActiveTicket({'engineerStatus': 'Not Delivered'}), isTrue);
+      expect(isCurrentActiveTicket({'engineerStatus': 'Completed'}), isFalse);
+      expect(isCurrentActiveTicket({'adminStatus': 'Delivered'}), isFalse);
+      expect(isCurrentActiveTicket({'isCancelled': true}), isFalse);
     });
 
     test('ticketMatchesIdentifier matches across bookingId, ticketId, ticketNumber, and docId', () {

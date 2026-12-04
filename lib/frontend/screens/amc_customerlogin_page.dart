@@ -115,7 +115,7 @@ class _AMCLoginPageState extends State<AMCLoginPage>
                   ),
                   const SizedBox(height: 48),
                   Text(
-                    'Welcome Back',
+                    'Customer Portal Login',
                     style: GoogleFonts.outfit(
                       fontSize: 32,
                       fontWeight: FontWeight.w900,

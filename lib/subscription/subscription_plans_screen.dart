@@ -90,6 +90,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
         'Standard Email & Web Support',
         'Basic Dashboard & Statistics',
         'Customer Service History Log',
+        'Reminders functionality is not included',
       ],
       'geoLocation': false,
       'attendance': false,
@@ -125,6 +126,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
         'Automated PDF Report Exports',
         'Priority Web & Email Support',
         'Smart Engineer Auto-Assignment',
+        'Reminders functionality is not included',
       ],
       'geoLocation': true,
       'attendance': false,
@@ -160,6 +162,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
         'Full Geofenced Attendance System',
         'Barcode & QR Scanner Asset Tracking',
         'Unlimited Report & Data Exports',
+        'Includes complete Reminders functionality for product renewals, work reminders, scheduled alerts, and notifications',
         '24/7 Dedicated Priority Support',
       ],
       'geoLocation': true,
@@ -223,6 +226,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
     },
     'features': [
       'Full access to Gold & Platinum features',
+      'Provides temporary access to all Reminders functionality during the active trial period',
       'Experience Geo-Location & Barcode Scanner',
       'Test Attendance System & Reports',
       'No credit card required',
@@ -3001,6 +3005,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
 
                     ...List.generate(planFeatures.length, (i) {
                       final feature = planFeatures[i].toString();
+                      final isNotIncluded = feature.toLowerCase().contains(
+                        'not included',
+                      );
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 7),
                         child: Row(
@@ -3010,31 +3017,41 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                               margin: const EdgeInsets.only(top: 2),
                               padding: const EdgeInsets.all(2),
                               decoration: BoxDecoration(
-                                color: isEnterprise
-                                    ? const Color(0xFFEFF6FF)
-                                    : (isPopular
-                                          ? const Color(0xFFFEF3C7)
-                                          : const Color(0xFFF1F5F9)),
+                                color: isNotIncluded
+                                    ? const Color(0xFFFEE2E2)
+                                    : (isEnterprise
+                                          ? const Color(0xFFEFF6FF)
+                                          : (isPopular
+                                                ? const Color(0xFFFEF3C7)
+                                                : const Color(0xFFF1F5F9))),
                                 shape: BoxShape.circle,
                               ),
                               child: Icon(
-                                Icons.check_rounded,
+                                isNotIncluded
+                                    ? Icons.close_rounded
+                                    : Icons.check_rounded,
                                 size: 13,
-                                color: isEnterprise
-                                    ? const Color(0xFF0284C7)
-                                    : (isPopular
-                                          ? const Color(0xFFD97706)
-                                          : const Color(0xFF16A34A)),
+                                color: isNotIncluded
+                                    ? const Color(0xFFDC2626)
+                                    : (isEnterprise
+                                          ? const Color(0xFF0284C7)
+                                          : (isPopular
+                                                ? const Color(0xFFD97706)
+                                                : const Color(0xFF16A34A))),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 feature,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF334155),
+                                  fontWeight: isNotIncluded
+                                      ? FontWeight.w500
+                                      : FontWeight.w600,
+                                  color: isNotIncluded
+                                      ? const Color(0xFF64748B)
+                                      : const Color(0xFF334155),
                                   height: 1.25,
                                 ),
                               ),

@@ -2,10 +2,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart'
+    show computeTicketPagination;
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 
 class EngineerUpdates extends StatefulWidget {
   const EngineerUpdates({super.key});
@@ -15,27 +18,40 @@ class EngineerUpdates extends StatefulWidget {
 }
 
 class _EngineerUpdatesState extends State<EngineerUpdates> {
+  static const int _pageSize = 10;
+
+  String _selectedSection = 'current'; // 'current' | 'completed'
   String selectedFilter = 'All';
   String selectedEngineer = 'All Engineers';
   List<String> engineerUsernames = ['All Engineers'];
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _listScrollController = ScrollController();
   String searchQuery = '';
+  int _currentPage = 1;
 
-  final List<String> statusFilterOptions = [
+  static const List<String> _currentStatusFilterOptions = [
     'All',
     'Open',
     'Not Assigned',
     'Assigned',
     'In Progress',
     'Ready for Delivery',
-    'Delivered',
     'Pending',
     'Pending for Approval',
     'Pending for Spares',
     'Observation',
-    'Completed',
     'Cancelled',
   ];
+
+  static const List<String> _completedStatusFilterOptions = [
+    'All',
+    'Completed',
+    'Delivered',
+  ];
+
+  List<String> get _activeStatusFilterOptions => _selectedSection == 'completed'
+      ? _completedStatusFilterOptions
+      : _currentStatusFilterOptions;
 
   @override
   void initState() {
@@ -46,7 +62,29 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
   @override
   void dispose() {
     _searchController.dispose();
+    _listScrollController.dispose();
     super.dispose();
+  }
+
+  void _resetScrollPosition() {
+    if (_listScrollController.hasClients) {
+      _listScrollController.jumpTo(0);
+    }
+  }
+
+  void _switchSection(String section) {
+    if (_selectedSection == section) return;
+    setState(() {
+      _selectedSection = section;
+      selectedFilter = 'All';
+      _currentPage = 1;
+    });
+    _resetScrollPosition();
+  }
+
+  void _goToPage(int page) {
+    setState(() => _currentPage = page);
+    _resetScrollPosition();
   }
 
   Future<void> _fetchEngineerUsernames() async {
@@ -108,6 +146,69 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
         data['cancelledAt'] != null ||
         data['isCancelled'] == true ||
         data['isCanceled'] == true;
+  }
+
+  bool _isTicketCompleted(Map<String, dynamic> data) {
+    if (_isTicketCancelled(data)) return false;
+    final engineerStatus = (data['engineerStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final adminStatus = (data['adminStatus'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final status = (data['status'] ?? '').toString().toLowerCase().trim();
+    return engineerStatus == 'completed' ||
+        engineerStatus == 'complete' ||
+        engineerStatus == 'delivered' ||
+        adminStatus == 'completed' ||
+        adminStatus == 'complete' ||
+        adminStatus == 'delivered' ||
+        status == 'completed' ||
+        status == 'complete' ||
+        status == 'delivered' ||
+        data['completedAt'] != null ||
+        data['orderDelivered'] == true;
+  }
+
+  DateTime _extractSortTimestamp(Map<String, dynamic> data, {bool preferCompleted = false}) {
+    final keys = preferCompleted
+        ? const ['completedAt', 'lastUpdated', 'updatedAt', 'timestamp', 'createdAt']
+        : const ['lastUpdated', 'updatedAt', 'timestamp', 'createdAt'];
+    for (final k in keys) {
+      final v = data[k];
+      if (v is Timestamp) return v.toDate();
+      if (v is String) {
+        final parsed = DateTime.tryParse(v);
+        if (parsed != null) return parsed;
+      }
+    }
+    return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  int _compareUpdatesDocs(
+    QueryDocumentSnapshot a,
+    QueryDocumentSnapshot b, {
+    required bool isCompletedSection,
+  }) {
+    final dataA = a.data() as Map<String, dynamic>;
+    final dataB = b.data() as Map<String, dynamic>;
+
+    if (!isCompletedSection) {
+      final rankA = _isTicketCancelled(dataA) ? 1 : 0;
+      final rankB = _isTicketCancelled(dataB) ? 1 : 0;
+      if (rankA != rankB) return rankA.compareTo(rankB);
+    }
+
+    final timeA = _extractSortTimestamp(dataA, preferCompleted: isCompletedSection);
+    final timeB = _extractSortTimestamp(dataB, preferCompleted: isCompletedSection);
+    final timeCmp = timeB.compareTo(timeA);
+    if (timeCmp != 0) return timeCmp;
+
+    final idA = (dataA['bookingId'] ?? a.id).toString();
+    final idB = (dataB['bookingId'] ?? b.id).toString();
+    return idB.compareTo(idA);
   }
 
   String _extractCustomerId(Map<String, dynamic> data) {
@@ -300,9 +401,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
               _buildTopDomainBanner(primaryColor),
               const SizedBox(height: 8),
               _buildSearchBar(primaryColor),
-              const SizedBox(height: 12),
-              _buildQuickFilterChips(primaryColor),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Expanded(child: _buildUpdatesStream(primaryColor)),
             ],
           ),
@@ -423,7 +522,9 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                       _searchController.clear();
                       setState(() {
                         searchQuery = '';
+                        _currentPage = 1;
                       });
+                      _resetScrollPosition();
                     },
                   )
                 : null,
@@ -433,7 +534,9 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
           onChanged: (val) {
             setState(() {
               searchQuery = val.trim().toLowerCase();
+              _currentPage = 1;
             });
+            _resetScrollPosition();
           },
         ),
       ),
@@ -441,22 +544,25 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
   }
 
   Widget _buildQuickFilterChips(Color primaryColor) {
+    final options = _activeStatusFilterOptions;
     return SizedBox(
       height: 38,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         scrollDirection: Axis.horizontal,
-        itemCount: statusFilterOptions.length,
+        itemCount: options.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
-          final option = statusFilterOptions[index];
+          final option = options[index];
           final isSelected = selectedFilter == option;
 
           return GestureDetector(
             onTap: () {
               setState(() {
                 selectedFilter = option;
+                _currentPage = 1;
               });
+              _resetScrollPosition();
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
@@ -499,13 +605,129 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
     );
   }
 
+  Widget _buildSectionSwitcher({
+    required Color primaryColor,
+    required int currentCount,
+    required int completedCount,
+  }) {
+    final isCompleted = _selectedSection == 'completed';
+
+    Widget tabButton({
+      required bool selected,
+      required String label,
+      required int count,
+      required IconData icon,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: selected ? primaryColor : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: selected ? primaryColor : const Color(0xFFE2E8F0),
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: primaryColor.withValues(alpha: 0.22),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.02),
+                        blurRadius: 4,
+                      ),
+                    ],
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: selected ? Colors.white : primaryColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: selected ? Colors.white : const Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? Colors.white.withValues(alpha: 0.22)
+                        : primaryColor.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : primaryColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          tabButton(
+            selected: !isCompleted,
+            label: 'Current',
+            count: currentCount,
+            icon: Icons.pending_actions_rounded,
+            onTap: () => _switchSection('current'),
+          ),
+          const SizedBox(width: 10),
+          tabButton(
+            selected: isCompleted,
+            label: 'Completed',
+            count: completedCount,
+            icon: Icons.task_alt_rounded,
+            onTap: () => _switchSection('completed'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildUpdatesStream(Color primaryColor) {
     return StreamBuilder<QuerySnapshot>(
       stream: FirestoreService.instance
           .collection('Admin_ticket_entry')
           .snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
 
@@ -517,7 +739,8 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
 
         final docs = snapshot.data?.docs ?? [];
 
-        final filtered = docs.where((doc) {
+        // Apply search and engineer filters before splitting into Current/Completed
+        final baseFiltered = docs.where((doc) {
           final data = doc.data() as Map<String, dynamic>;
           final bookingId = (data['bookingId'] ?? '').toString().toLowerCase();
           final customerName = (data['customerName'] ?? '')
@@ -527,11 +750,6 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
           final assignedEngineer = (data['assignedEmployee'] ?? '')
               .toString()
               .toLowerCase();
-          final isCancelled = _isTicketCancelled(data);
-          final engineerStatus = isCancelled
-              ? 'Cancelled'
-              : (data['engineerStatus'] ?? data['adminStatus'] ?? 'Pending')
-                    .toString();
 
           if (searchQuery.isNotEmpty) {
             if (!bookingId.contains(searchQuery) &&
@@ -539,21 +757,6 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                 !mobile.contains(searchQuery) &&
                 !assignedEngineer.contains(searchQuery)) {
               return false;
-            }
-          }
-
-          if (selectedFilter != 'All') {
-            final isFilterCancelled =
-                selectedFilter.toLowerCase() == 'cancelled' ||
-                selectedFilter.toLowerCase() == 'canceled';
-            if (isFilterCancelled) {
-              if (!isCancelled) return false;
-            } else {
-              if (isCancelled) return false;
-              if (engineerStatus.toLowerCase().trim() !=
-                  selectedFilter.toLowerCase().trim()) {
-                return false;
-              }
             }
           }
 
@@ -566,58 +769,156 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
           return true;
         }).toList();
 
-        if (filtered.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.assignment_turned_in_outlined,
-                    size: 48,
-                    color: Color(0xFFCBD5E1),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  'No Engineer Updates Found',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: const Color(0xFF0F172A),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Try adjusting search query or filter chips.',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    color: const Color(0xFF64748B),
-                  ),
-                ),
-              ],
-            ),
-          );
+        final currentPool = <QueryDocumentSnapshot>[];
+        final completedPool = <QueryDocumentSnapshot>[];
+        for (final doc in baseFiltered) {
+          final data = doc.data() as Map<String, dynamic>;
+          if (_isTicketCompleted(data)) {
+            completedPool.add(doc);
+          } else {
+            currentPool.add(doc);
+          }
         }
 
-        return ListView.separated(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          itemCount: filtered.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
-          itemBuilder: (context, index) {
-            return _buildCleanTicketCard(
-              filtered[index],
-              index + 1,
-              primaryColor,
-            );
-          },
+        final isCompletedSection = _selectedSection == 'completed';
+        final sectionDocs = isCompletedSection ? completedPool : currentPool;
+
+        final filtered = sectionDocs.where((doc) {
+          if (selectedFilter == 'All') return true;
+          final data = doc.data() as Map<String, dynamic>;
+          final isCancelled = _isTicketCancelled(data);
+          final engineerStatus = isCancelled
+              ? 'Cancelled'
+              : (data['engineerStatus'] ?? data['adminStatus'] ?? 'Pending')
+                    .toString();
+
+          final isFilterCancelled =
+              selectedFilter.toLowerCase() == 'cancelled' ||
+              selectedFilter.toLowerCase() == 'canceled';
+          if (isFilterCancelled) {
+            return isCancelled;
+          }
+          if (isCancelled) return false;
+          return engineerStatus.toLowerCase().trim() ==
+              selectedFilter.toLowerCase().trim();
+        }).toList()
+          ..sort(
+            (a, b) => _compareUpdatesDocs(
+              a,
+              b,
+              isCompletedSection: isCompletedSection,
+            ),
+          );
+
+        final pagination = computeTicketPagination(
+          totalCount: filtered.length,
+          requestedPage: _currentPage,
+          pageSize: _pageSize,
+        );
+        final paged = filtered.sublist(
+          pagination.startIndex,
+          pagination.endIndex,
+        );
+
+        return Column(
+          children: [
+            _buildSectionSwitcher(
+              primaryColor: primaryColor,
+              currentCount: currentPool.length,
+              completedCount: completedPool.length,
+            ),
+            const SizedBox(height: 10),
+            _buildQuickFilterChips(primaryColor),
+            const SizedBox(height: 10),
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(20),
+                            decoration: const BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.assignment_turned_in_outlined,
+                              size: 48,
+                              color: Color(0xFFCBD5E1),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            isCompletedSection
+                                ? 'No Completed Updates Found'
+                                : 'No Current Updates Found',
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF0F172A),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Try adjusting search query or filter chips.',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              color: const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.separated(
+                      controller: _listScrollController,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      itemCount: paged.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 12),
+                      itemBuilder: (context, index) {
+                        return _buildCleanTicketCard(
+                          paged[index],
+                          pagination.startIndex + index + 1,
+                          primaryColor,
+                        );
+                      },
+                    ),
+            ),
+            if (filtered.isNotEmpty)
+              _buildPaginationBar(
+                currentPage: pagination.currentPage,
+                totalPages: pagination.totalPages,
+                startIndex: pagination.startIndex,
+                endIndex: pagination.endIndex,
+                totalCount: filtered.length,
+                primaryColor: primaryColor,
+              ),
+          ],
         );
       },
+    );
+  }
+
+  Widget _buildPaginationBar({
+    required int currentPage,
+    required int totalPages,
+    required int startIndex,
+    required int endIndex,
+    required int totalCount,
+    required Color primaryColor,
+  }) {
+    return CompactPaginationBar(
+      currentPage: currentPage,
+      totalPages: totalPages,
+      startIndex: startIndex,
+      endIndex: endIndex,
+      totalCount: totalCount,
+      itemLabel: 'tickets',
+      primaryColor: primaryColor,
+      onPageChanged: _goToPage,
     );
   }
 
@@ -630,8 +931,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
     final bookingId = (data['bookingId'] ?? doc.id).toString();
     final customerName = (data['customerName'] ?? 'Unknown Customer')
         .toString();
-    final assignedEngineer = (data['assignedEmployee'] ?? 'Not Assigned')
-        .toString();
+    final assignedEngineer = _resolveAssignedEngineerName(data);
     final deviceBrand =
         (data['deviceBrand'] ?? data['deviceType'] ?? 'Hardware Device')
             .toString();
@@ -973,6 +1273,30 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
     );
   }
 
+  String _resolveAssignedEngineerName(Map<String, dynamic> data) {
+    const candidateKeys = [
+      'assignedEmployee',
+      'assignedEngineer',
+      'engineerName',
+    ];
+    for (final key in candidateKeys) {
+      final raw = data[key];
+      if (raw == null) continue;
+      final value = raw.toString().trim();
+      final lower = value.toLowerCase();
+      if (value.isEmpty ||
+          lower == 'null' ||
+          lower == 'n/a' ||
+          lower == 'unassigned' ||
+          lower == 'not assigned' ||
+          lower == 'not assinged') {
+        continue;
+      }
+      return value;
+    }
+    return 'Not Assigned';
+  }
+
   void _showTicketDetailModal(
     QueryDocumentSnapshot doc,
     Color statusColor,
@@ -985,8 +1309,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
     final customerPhone = (data['mobileNumber'] ?? 'N/A').toString();
     final customerId = (data['id'] ?? data['Id'] ?? 'N/A').toString();
     final address = (data['address'] ?? 'N/A').toString();
-    final assignedEngineer = (data['assignedEmployee'] ?? 'Not Assigned')
-        .toString();
+    final assignedEngineer = _resolveAssignedEngineerName(data);
     final deviceBrand =
         (data['deviceBrand'] ?? data['deviceType'] ?? 'Hardware Device')
             .toString();
@@ -1040,11 +1363,9 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                         customerId)
                     .toString();
             final currentAddress = (liveData['address'] ?? address).toString();
-            final currentAssignedEngineer =
-                (liveData['assignedEmployee'] ??
-                        liveData['assignedEngineer'] ??
-                        assignedEngineer)
-                    .toString();
+            final currentAssignedEngineer = liveDoc != null && liveDoc.exists
+                ? _resolveAssignedEngineerName(liveData)
+                : assignedEngineer;
             final currentDeviceBrand =
                 (liveData['deviceBrand'] ??
                         liveData['deviceType'] ??
@@ -1339,7 +1660,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                                       currentDeviceBrand,
                                     ),
                                     _modalDetailRow(
-                                      'Assigned To',
+                                      'Assigned Engineer',
                                       currentAssignedEngineer,
                                     ),
                                     if (currentAddress != 'N/A' &&
@@ -2500,7 +2821,9 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                 onChanged: (val) {
                   setState(() {
                     selectedEngineer = val ?? 'All Engineers';
+                    _currentPage = 1;
                   });
+                  _resetScrollPosition();
                   Navigator.pop(context);
                 },
               ),
@@ -2514,7 +2837,9 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                       selectedEngineer = 'All Engineers';
                       _searchController.clear();
                       searchQuery = '';
+                      _currentPage = 1;
                     });
+                    _resetScrollPosition();
                     Navigator.pop(context);
                   },
                   child: Text(
