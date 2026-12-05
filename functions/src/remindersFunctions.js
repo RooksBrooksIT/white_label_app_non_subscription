@@ -1026,9 +1026,9 @@ async function dispatchScheduleNotifications({
             pushDelivered = pushSentCount > 0;
             const hardPushFailure = pushAttemptedCount > 0 && pushSentCount === 0;
             if (hardPushFailure) {
-                errors.push("FCM push delivery failed for all registered tokens");
+                notes.push("In-app saved; FCM push delivery failed for registered tokens");
             }
-            inAppDelivered = inAppSaved && !hardPushFailure;
+            inAppDelivered = inAppSaved;
         } catch (err) {
             console.error(`[REMINDERS IN-APP ERROR] Failed for reminder=${reminderId}:`, err);
             errors.push(`In-app failed: ${err.message}`);
@@ -1468,67 +1468,88 @@ module.exports = function createRemindersFunctions(deps) {
             }
 
             const docRef = db.collection(caller.tenantId).doc("data").collection("reminders").doc(reminderId);
-            const snap = await docRef.get();
-            if (!snap.exists) {
-                throw new HttpsError("not-found", "Reminder not found.");
-            }
+            const historyRef = docRef.collection("history").doc();
 
-            const d = snap.data();
-            const previousStatus = d.status;
-            const offsetMinutes = resolveTimezoneOffsetMinutes(d.timezoneOffsetMinutes, d.timezoneName);
-            const dueDate = parseFlexibleDate(d.dueDate);
-
-            const updatedSchedules = (Array.isArray(d.reminderSchedules) ? d.reminderSchedules : []).map((s) => {
-                if (TERMINAL_STATUSES.has(targetStatus) && s.status === "pending") {
-                    return {...s, status: "cancelled"};
+            const txResult = await db.runTransaction(async (tx) => {
+                const snap = await tx.get(docRef);
+                if (!snap.exists) {
+                    throw new HttpsError("not-found", "Reminder not found.");
                 }
-                return s;
-            });
 
-            let resolvedStatus = targetStatus;
-            if (targetStatus === "upcoming") {
-                resolvedStatus = computeDynamicReminderStatus({
-                    dueDate,
-                    schedules: updatedSchedules,
-                    currentStatus: "upcoming",
-                    offsetMinutes,
+                const d = snap.data();
+                const previousStatus = String(d.status || "").trim().toLowerCase();
+                if (previousStatus === targetStatus) {
+                    return {success: true, status: previousStatus, deduped: true};
+                }
+                if (TERMINAL_STATUSES.has(previousStatus) && TERMINAL_STATUSES.has(targetStatus)) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Reminder is already marked as ${previousStatus.toUpperCase()}. Reopen it first before changing status.`
+                    );
+                }
+
+                const offsetMinutes = resolveTimezoneOffsetMinutes(d.timezoneOffsetMinutes, d.timezoneName);
+                const dueDate = parseFlexibleDate(d.dueDate);
+
+                const updatedSchedules = (Array.isArray(d.reminderSchedules) ? d.reminderSchedules : []).map((s) => {
+                    if (TERMINAL_STATUSES.has(targetStatus) && s.status === "pending") {
+                        return {...s, status: "cancelled"};
+                    }
+                    return s;
                 });
-            }
 
-            const isScheduledActive = computeIsScheduledActive(resolvedStatus, updatedSchedules);
+                let resolvedStatus = targetStatus;
+                if (targetStatus === "upcoming") {
+                    resolvedStatus = computeDynamicReminderStatus({
+                        dueDate,
+                        schedules: updatedSchedules,
+                        currentStatus: "upcoming",
+                        offsetMinutes,
+                    });
+                }
 
-            const updates = {
-                status: resolvedStatus,
-                reminderSchedules: updatedSchedules,
-                isScheduledActive,
-                updatedByUid: caller.uid,
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            };
+                const isScheduledActive = computeIsScheduledActive(resolvedStatus, updatedSchedules);
 
-            if (resolvedStatus === "completed") {
-                updates.completedAt = admin.firestore.FieldValue.serverTimestamp();
-            } else if (resolvedStatus === "renewed") {
-                updates.renewedAt = admin.firestore.FieldValue.serverTimestamp();
-            } else if (resolvedStatus === "cancelled") {
-                updates.cancelledAt = admin.firestore.FieldValue.serverTimestamp();
-                updates.cancellationReason = note;
-            }
+                const updates = {
+                    status: resolvedStatus,
+                    reminderSchedules: updatedSchedules,
+                    isScheduledActive,
+                    updatedByUid: caller.uid,
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                };
 
-            await docRef.update(updates);
+                if (resolvedStatus === "completed") {
+                    updates.completedAt = admin.firestore.FieldValue.serverTimestamp();
+                } else if (resolvedStatus === "renewed") {
+                    updates.renewedAt = admin.firestore.FieldValue.serverTimestamp();
+                } else if (resolvedStatus === "cancelled") {
+                    updates.cancelledAt = admin.firestore.FieldValue.serverTimestamp();
+                    updates.cancellationReason = note;
+                } else if (targetStatus === "upcoming") {
+                    updates.completedAt = admin.firestore.FieldValue.delete();
+                    updates.renewedAt = admin.firestore.FieldValue.delete();
+                    updates.cancelledAt = admin.firestore.FieldValue.delete();
+                    updates.cancellationReason = admin.firestore.FieldValue.delete();
+                }
 
-            await appendReminderHistory({
-                tenantId: caller.tenantId,
-                reminderId,
-                action: resolvedStatus,
-                actorUid: caller.uid,
-                actorEmail: caller.email,
-                actorName: caller.name,
-                details: note || `Status changed from ${previousStatus} to ${resolvedStatus}`,
-                previousStatus,
-                newStatus: resolvedStatus,
+                tx.update(docRef, updates);
+                tx.set(historyRef, {
+                    id: historyRef.id,
+                    action: resolvedStatus,
+                    actorUid: caller.uid,
+                    actorEmail: caller.email || "",
+                    actorName: caller.name || "System",
+                    details: note || `Status changed from ${previousStatus} to ${resolvedStatus}`,
+                    previousStatus,
+                    newStatus: resolvedStatus,
+                    metadata: {},
+                    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+                });
+
+                return {success: true, status: resolvedStatus};
             });
 
-            return {success: true, status: resolvedStatus};
+            return txResult;
         });
 
     /**
@@ -1569,7 +1590,7 @@ module.exports = function createRemindersFunctions(deps) {
                 if (cgErr?.code === 9 || msg.includes("FAILED_PRECONDITION") || msg.includes("index")) {
                     console.warn(`[REMINDERS INDEX FALLBACK] collectionGroup index not ready yet (${msg}); querying eligible tenants via active subscriptions.`);
                     const activeSubs = await db.collectionGroup("subscription")
-                        .where("status", "==", "active")
+                        .where("status", "in", ["active", "trial", "trialing"])
                         .get();
                     const seenTenants = new Set();
                     for (const subDoc of activeSubs.docs) {

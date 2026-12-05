@@ -13,7 +13,7 @@ import 'package:subscription_rooks_app/frontend/screens/engineer_notifications_p
 import 'package:subscription_rooks_app/frontend/screens/engineer_reminder_detail_screen.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_office_pay_qr_screen.dart';
-import 'package:subscription_rooks_app/frontend/screens/role_selection_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/engineer_login_page.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
@@ -1252,7 +1252,85 @@ class _EngineerPageState extends State<EngineerPage> {
   final GlobalKey _engBookingsFilterChipsKey = GlobalKey();
 
   int _selectedIndex = 0; // Current tab index
+  final List<int> _tabHistory = [0];
+  DateTime? _lastBackPressedAt;
   String _currentSection = 'dashboard';
+
+  void _navigateToTab(int nextIndex, {VoidCallback? extraState}) {
+    setState(() {
+      extraState?.call();
+      if (_selectedIndex != nextIndex) {
+        _selectedIndex = nextIndex;
+        if (nextIndex == 0) {
+          // Returning to the main Dashboard resets inner tab history
+          _tabHistory
+            ..clear()
+            ..add(0);
+        } else if (_tabHistory.isEmpty || _tabHistory.last != nextIndex) {
+          _tabHistory.add(nextIndex);
+          if (_tabHistory.length > 20) {
+            _tabHistory.removeAt(0);
+          }
+        }
+        _lastBackPressedAt = null;
+      }
+    });
+  }
+
+  void _handleBackNavigation() {
+    if (_scaffoldKey.currentState?.isEndDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeEndDrawer();
+      return;
+    }
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+      return;
+    }
+
+    // Inner pages: navigate to previously visited page
+    if (_selectedIndex != 0) {
+      if (_tabHistory.length > 1) {
+        _tabHistory.removeLast();
+      }
+      int previousTab = _tabHistory.isNotEmpty ? _tabHistory.last : 0;
+      if (previousTab == 2 && !_geoLocationEnabled) {
+        previousTab = 0;
+      }
+      setState(() {
+        _selectedIndex = previousTab;
+        if (previousTab == 0) {
+          _tabHistory
+            ..clear()
+            ..add(0);
+        }
+        _lastBackPressedAt = null;
+      });
+      return;
+    }
+
+    // Main Dashboard page: require double back within 2 seconds to exit
+    final now = DateTime.now();
+    if (_lastBackPressedAt == null ||
+        now.difference(_lastBackPressedAt!) > const Duration(seconds: 2)) {
+      _lastBackPressedAt = now;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Press back again to exit.'),
+            duration: const Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+            margin: const EdgeInsets.all(16),
+          ),
+        );
+      return;
+    }
+
+    SystemNavigator.pop();
+  }
 
   // Firestore subscription for incoming notifications targeted to this engineer
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
@@ -2361,26 +2439,44 @@ class _EngineerPageState extends State<EngineerPage> {
     if (_isLoggingOut) return;
     _isLoggingOut = true;
     try {
-      await LocationService.instance.stopTracking(widget.userName);
+      // Cancel local listeners immediately so no stale events fire during logout
+      unawaited(_notificationSubscription?.cancel());
+      _notificationSubscription = null;
+      unawaited(_fcmSubscription?.cancel());
+      _fcmSubscription = null;
+
       final prefs = await SharedPreferences.getInstance();
       final tenantId = prefs.getString('tenantId');
-      if (tenantId != null) {
-        await FirestoreService.instance.updateEngineerStatus(
-          tenantId: tenantId,
-          username: widget.userName,
-          isOnline: false,
+
+      // Clear all local session state before navigating so previous session cannot be restored
+      await AuthStateService.instance.clearLocalSession();
+
+      // Run remote status/token/tracking cleanup without blocking logout navigation
+      unawaited(
+        LocationService.instance
+            .stopTracking(widget.userName)
+            .catchError((_) {}),
+      );
+      if (tenantId != null && tenantId.isNotEmpty) {
+        unawaited(
+          FirestoreService.instance
+              .updateEngineerStatus(
+                tenantId: tenantId,
+                username: widget.userName,
+                isOnline: false,
+              )
+              .catchError((_) {}),
         );
       }
+      unawaited(NotificationService.instance.unregisterToken().catchError((_) {}));
+      unawaited(FirebaseAuth.instance.signOut().catchError((_) {}));
 
-      await prefs.remove('engineerEmail');
-      await prefs.remove('engineerName');
-      await AuthStateService.instance.logout();
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (context) => const RoleSelectionScreen()),
+        MaterialPageRoute(builder: (context) => const Engineerlogin()),
         (Route<dynamic> route) => false,
       );
-    } finally {
+    } catch (_) {
       _isLoggingOut = false;
     }
   }
@@ -2397,16 +2493,7 @@ class _EngineerPageState extends State<EngineerPage> {
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {
           if (didPop) return;
-          if (_scaffoldKey.currentState?.isEndDrawerOpen ?? false) {
-            _scaffoldKey.currentState?.closeEndDrawer();
-            return;
-          }
-          if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
-            _scaffoldKey.currentState?.closeDrawer();
-            return;
-          }
-          // Minimize app to home screen like Instagram without logging out
-          SystemNavigator.pop();
+          _handleBackNavigation();
         },
         child: Scaffold(
           key: _scaffoldKey,
@@ -2417,35 +2504,34 @@ class _EngineerPageState extends State<EngineerPage> {
             onLogout: _showLogoutConfirmation,
             currentSection: _currentSection,
             onSectionChange: (section) {
-              setState(() {
-                _currentSection = section;
-                if (section == 'completed') {
-                  _selectedIndex = 1;
+              _navigateToTab(
+                section == 'completed' ? 1 : 0,
+                extraState: () {
+                  _currentSection = section;
                   _statusFilter = null;
                   _isLoading = true;
-                } else if (section == 'dashboard') {
-                  _selectedIndex = 0;
-                  _statusFilter = null;
-                  _isLoading = true;
-                }
-              });
+                },
+              );
             },
             barcodeEnabled: _barcodeEnabled,
             onStartTour: () => _checkAndStartEngineerTour(force: true),
           ),
           body: Column(
             children: [
-              // Status bar background (time/battery area)
-              Container(
-                height: MediaQuery.of(context).padding.top,
-                color: Colors.white,
-              ),
+              // Status bar background (time/battery area) - Location tab uses full-screen map behind status bar
+              if (_selectedIndex != 2)
+                Container(
+                  height: MediaQuery.of(context).padding.top,
+                  color: _selectedIndex == 0
+                      ? Colors.white
+                      : Theme.of(context).scaffoldBackgroundColor,
+                ),
               Expanded(
                 child: SafeArea(
                   top: false,
                   child: Column(
                     children: [
-                      _buildTopSection(),
+                      if (_selectedIndex == 0) _buildTopSection(),
                       Expanded(
                         child: IndexedStack(
                           index: _selectedIndex,
@@ -2750,7 +2836,7 @@ class _EngineerPageState extends State<EngineerPage> {
         label: 'Bookings',
         subtitle: 'Assigned jobs',
         color: primary,
-        onTap: () => setState(() => _selectedIndex = 1),
+        onTap: () => _navigateToTab(1),
       ),
       if (_barcodeEnabled)
         _EngineerQuickAction(
@@ -2771,14 +2857,14 @@ class _EngineerPageState extends State<EngineerPage> {
           label: 'Live Map',
           subtitle: 'Live route',
           color: const Color(0xFFF59E0B),
-          onTap: () => setState(() => _selectedIndex = 2),
+          onTap: () => _navigateToTab(2),
         ),
       _EngineerQuickAction(
         icon: Icons.person_rounded,
         label: 'My Profile',
         subtitle: 'Stats & details',
         color: const Color(0xFF8B5CF6),
-        onTap: () => setState(() => _selectedIndex = 3),
+        onTap: () => _navigateToTab(3),
       ),
     ];
 
@@ -2975,7 +3061,7 @@ class _EngineerPageState extends State<EngineerPage> {
                     ),
                     TextButton.icon(
                       onPressed: () {
-                        setState(() => _selectedIndex = 1); // Go to Bookings
+                        _navigateToTab(1); // Go to Bookings
                       },
                       icon: const Icon(Icons.arrow_forward_rounded, size: 14),
                       label: const Text(
@@ -4156,7 +4242,7 @@ class _EngineerPageState extends State<EngineerPage> {
                     Expanded(
                       child: ElevatedButton.icon(
                         onPressed: () {
-                          setState(() => _selectedIndex = 1);
+                          _navigateToTab(1);
                         },
                         icon: const Icon(Icons.arrow_forward_rounded, size: 16),
                         label: const Text(
@@ -4247,7 +4333,7 @@ class _EngineerPageState extends State<EngineerPage> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => setState(() => _selectedIndex = 1),
+        onTap: () => _navigateToTab(1),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Row(
@@ -4489,9 +4575,7 @@ class _EngineerPageState extends State<EngineerPage> {
               return Expanded(
                 child: InkWell(
                   onTap: () {
-                    setState(() {
-                      _selectedIndex = itemIndex;
-                    });
+                    _navigateToTab(itemIndex);
                   },
                   borderRadius: BorderRadius.circular(28),
                   child: AnimatedContainer(
@@ -5610,247 +5694,191 @@ class ProfessionalBookingCard extends StatelessWidget {
     final isCancelled = booking.isCanceled ||
         booking.selectedStatus.toLowerCase().contains('cancel');
     final status = isCancelled ? 'Cancelled' : booking.selectedStatus;
+    final customerName = booking.customerName.trim();
+    final headingText = customerName.isNotEmpty
+        ? '${booking.bookingId} - $customerName'
+        : booking.bookingId;
+    final deviceLabel = [
+      booking.deviceBrand,
+      booking.deviceType,
+    ].where((s) => s.trim().isNotEmpty).join(' · ');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0xFFE2E8F0)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _openDetailsPage(context),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(15),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Top Row: Serial + Ticket ID - Customer Name + Status Badge
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: primary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: primary.withValues(alpha: 0.25),
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          '${index + 1}',
-                          style: TextStyle(
-                            color: primary,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 14,
-                          ),
-                        ),
+                    Text(
+                      '${index + 1}',
+                      style: TextStyle(
+                        color: primary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            '#${booking.bookingId}',
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0F172A),
-                              letterSpacing: 0.3,
-                            ),
-                          ),
-                          if (booking.isHelperAssignment(userName))
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFEF3C7),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: const Color(
-                                    0xFFF59E0B,
-                                  ).withValues(alpha: 0.5),
-                                ),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.handshake_rounded,
-                                    size: 12,
-                                    color: Color(0xFFD97706),
-                                  ),
-                                  SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      'Helper Assigned',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                        color: Color(0xFFD97706),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                          else if (booking.isPrimaryAssignment(userName))
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEFF6FF),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: const Color(
-                                    0xFF3B82F6,
-                                  ).withValues(alpha: 0.5),
-                                ),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.badge_rounded,
-                                    size: 12,
-                                    color: Color(0xFF1D4ED8),
-                                  ),
-                                  SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      'Primary Engineer',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                        color: Color(0xFF1D4ED8),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                        ],
+                      child: Text(
+                        headingText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F172A),
+                          letterSpacing: -0.2,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 116),
+                      constraints: const BoxConstraints(maxWidth: 118),
                       child: _buildStatusChip(context, status),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  booking.customerName,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                    letterSpacing: -0.2,
+
+                // Role Badge + Optional Helper/Lead Info
+                if (booking.isHelperAssignment(userName) ||
+                    booking.isPrimaryAssignment(userName)) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (booking.isHelperAssignment(userName))
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF3C7),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'Helper Assigned',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFD97706),
+                            ),
+                          ),
+                        )
+                      else if (booking.isPrimaryAssignment(userName))
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            'Primary Engineer',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1D4ED8),
+                            ),
+                          ),
+                        ),
+                      if (booking.isHelperAssignment(userName) &&
+                          booking.assignedEmployee.isNotEmpty)
+                        Text(
+                          'Lead: ${booking.assignedEmployee}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFD97706),
+                          ),
+                        )
+                      else if (booking.isPrimaryAssignment(userName) &&
+                          booking.helpers.isNotEmpty)
+                        Text(
+                          'Helper: ${booking.helpers.join(", ")}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1D4ED8),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                if (booking.isHelperAssignment(userName) &&
-                    booking.assignedEmployee.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+                ],
+
+                // Device Name & Type
+                if (deviceLabel.isNotEmpty) ...[
+                  const SizedBox(height: 6),
                   Text(
-                    'Lead Engineer: ${booking.assignedEmployee}',
+                    deviceLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFD97706),
-                    ),
-                  ),
-                ] else if (booking.isPrimaryAssignment(userName) &&
-                    booking.helpers.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    'Helper: ${booking.helpers.join(", ")}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1D4ED8),
+                      fontSize: 13,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ],
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.devices_other_rounded,
-                      size: 14,
-                      color: Color(0xFF64748B),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        [
-                          booking.deviceBrand,
-                          booking.deviceType,
-                        ].where((s) => s.isNotEmpty).join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: Color(0xFF64748B),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+
+                // Expected Visit Date & Time
                 if (booking.hasVisitSchedule) ...[
                   const SizedBox(height: 10),
                   Container(
+                    width: double.infinity,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
-                      vertical: 6,
+                      vertical: 7,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFF0FDF4),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFBBF7D0)),
+                      color: primary.withValues(alpha: 0.07),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: primary.withValues(alpha: 0.16),
+                      ),
                     ),
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
-                          Icons.event_available_rounded,
-                          size: 14,
-                          color: Color(0xFF16A34A),
+                        Icon(
+                          Icons.calendar_today_rounded,
+                          size: 13.5,
+                          color: primary,
                         ),
-                        const SizedBox(width: 6),
-                        Flexible(
+                        const SizedBox(width: 7),
+                        Expanded(
                           child: Text(
                             'Visit: ${booking.formattedVisitSchedule}',
                             style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF15803D),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF1E293B),
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -5860,84 +5888,45 @@ class ProfessionalBookingCard extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.calendar_today_rounded,
-                              size: 12,
-                              color: Color(0xFF64748B),
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                booking.daysDisplayText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Color(0xFF475569),
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
+
+                // Bottom Row: Duration / Days + View Details
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        booking.daysDisplayText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF64748B),
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
+                    ),
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'View Details',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: primary,
+                          ),
                         ),
-                        decoration: BoxDecoration(
-                          color: primary.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(20),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 14,
+                          color: primary,
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                'View Details',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: primary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.arrow_forward_rounded,
-                              size: 13,
-                              color: primary,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ),
               ],
             ),

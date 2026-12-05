@@ -213,6 +213,8 @@ class NotificationService {
 
   String? _pendingNotificationPayload;
   bool _isNavigationReady = false;
+  String? _lastHandledTapKey;
+  int _lastHandledTapAtMs = 0;
   bool _isInitialized = false;
   Future<void>? _initializingFuture;
   String? _currentRegisteredRole;
@@ -240,6 +242,14 @@ class NotificationService {
     final eventId = (data['eventId'] ?? '').toString().trim();
     if (eventId.isNotEmpty) return eventId;
 
+    final bookingId =
+        (data['bookingId'] ?? data['ticketId'] ?? '').toString().trim();
+    final type =
+        (data['type'] ?? data['notificationType'] ?? '').toString().trim();
+    if (type.toLowerCase() == 'new_ticket' && bookingId.isNotEmpty) {
+      return 'new_ticket_${bookingId.toLowerCase()}';
+    }
+
     final remId = (data['reminderId'] ?? '').toString().trim();
     final schedId = (data['scheduleId'] ?? '').toString().trim();
     if (remId.isNotEmpty && schedId.isNotEmpty) {
@@ -252,10 +262,6 @@ class NotificationService {
     final fb = (fallbackId ?? '').trim();
     if (fb.isNotEmpty) return fb;
 
-    final bookingId =
-        (data['bookingId'] ?? data['ticketId'] ?? '').toString().trim();
-    final type =
-        (data['type'] ?? data['notificationType'] ?? '').toString().trim();
     final status = (data['status'] ?? '').toString().trim();
     final combined = '${bookingId}_${type}_$status';
     return combined == '__' ? '' : combined;
@@ -307,6 +313,22 @@ class NotificationService {
 
   NotificationService._internal();
 
+  static const String _kLastConsumedLaunchNotifKey =
+      'last_consumed_launch_notif_key';
+
+  /// Clears any queued pending notification payload (e.g. on logout or unauthenticated launch).
+  void clearPendingNotification({bool resetNavigationReady = false}) {
+    _pendingNotificationPayload = null;
+    if (resetNavigationReady) {
+      _isNavigationReady = false;
+    }
+  }
+
+  /// Marks navigation as ready without consuming any pending deep-link payload.
+  void markNavigationReady() {
+    _isNavigationReady = true;
+  }
+
   /// Marks navigation as ready after SplashScreen completes routing and consumes
   /// any queued cold-start notification payload.
   void markNavigationReadyAndConsumePending() {
@@ -315,14 +337,57 @@ class NotificationService {
   }
 
   /// Consumes and deep-links any pending notification once session & tenant are ready
-  void consumePendingNotification() {
+  Future<void> consumePendingNotification() async {
     _isNavigationReady = true;
-    if (_pendingNotificationPayload != null) {
-      final payload = _pendingNotificationPayload;
+    if (_pendingNotificationPayload == null) return;
+
+    final payload = _pendingNotificationPayload!;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final isExplicitlyLoggedIn = prefs.getBool('is_logged_in') ?? false;
+      final isAdminLoggedIn = prefs.getBool('admin_is_logged_in') ?? false;
+      final engName = prefs.getString('engineer_name') ?? '';
+      final custEmail = prefs.getString('customer_email') ?? '';
+      final hasSession =
+          isExplicitlyLoggedIn ||
+          isAdminLoggedIn ||
+          engName.isNotEmpty ||
+          custEmail.isNotEmpty;
+      if (!hasSession) {
+        LoggerUtil.i(
+          'Deferring pending notification deep link until user logs in',
+        );
+        return;
+      }
+
       _pendingNotificationPayload = null;
-      LoggerUtil.i("Consuming pending notification deep link: $payload");
-      _handleNotificationResponse(payload);
+      final activeRole =
+          (prefs.getString('user_role') ??
+                  (isAdminLoggedIn
+                      ? 'admin'
+                      : (engName.isNotEmpty
+                            ? 'engineer'
+                            : (custEmail.isNotEmpty ? 'customer' : ''))))
+              .toLowerCase();
+      final normalizedActiveRole =
+          activeRole == 'owner' ? 'admin' : activeRole;
+      final parsed = _parsePayload(payload);
+      final targetRole = resolveNotificationAudienceRole(parsed).toLowerCase();
+      if (targetRole.isNotEmpty &&
+          normalizedActiveRole.isNotEmpty &&
+          targetRole != normalizedActiveRole) {
+        LoggerUtil.i(
+          'Skipping pending notification deep link: role mismatch ($targetRole != $normalizedActiveRole)',
+        );
+        return;
+      }
+    } catch (_) {
+      _pendingNotificationPayload = null;
     }
+
+    LoggerUtil.i("Consuming pending notification deep link: $payload");
+    await _handleNotificationResponse(payload);
   }
 
   Future<void> initialize() async {
@@ -478,26 +543,52 @@ class NotificationService {
 
     // 7. Capture terminated-state notification launches (FCM or Local Notification)
     // and queue until SplashScreen finishes session & tenant initialization.
+    // Deduplicate against the last consumed launch notification so restarting the app
+    // from Recents or after closing never reopens an old Ticket Details screen.
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastConsumedKey =
+          prefs.getString(_kLastConsumedLaunchNotifKey) ?? '';
+
       final RemoteMessage? initialMessage = await _fcm
           .getInitialMessage()
           .timeout(const Duration(seconds: 2), onTimeout: () => null);
       if (initialMessage != null) {
-        LoggerUtil.i(
-          "App opened from FCM notification (terminated): ${initialMessage.notification?.title}",
-        );
-        _pendingNotificationPayload = _encodeRemoteMessageData(initialMessage);
+        final encoded = _encodeRemoteMessageData(initialMessage);
+        final launchKey =
+            (initialMessage.messageId ??
+                    initialMessage.data['eventId'] ??
+                    initialMessage.data['notificationId'] ??
+                    '${initialMessage.sentTime?.millisecondsSinceEpoch ?? ''}_$encoded')
+                .toString();
+        if (launchKey.isNotEmpty && launchKey != lastConsumedKey) {
+          LoggerUtil.i(
+            "App opened from FCM notification (terminated): ${initialMessage.notification?.title}",
+          );
+          await prefs.setString(_kLastConsumedLaunchNotifKey, launchKey);
+          _pendingNotificationPayload = encoded;
+        }
       } else {
         final launchDetails = await _localNotifications
             .getNotificationAppLaunchDetails()
             .timeout(const Duration(seconds: 2), onTimeout: () => null);
         if ((launchDetails?.didNotificationLaunchApp ?? false) &&
             launchDetails?.notificationResponse?.payload != null) {
-          LoggerUtil.i(
-            "App opened from local notification (terminated)",
-          );
-          _pendingNotificationPayload =
-              launchDetails!.notificationResponse!.payload;
+          final rawPayload = launchDetails!.notificationResponse!.payload!;
+          final parsed = _parsePayload(rawPayload);
+          final launchKey =
+              (parsed['eventId'] ??
+                      parsed['notificationId'] ??
+                      parsed['docId'] ??
+                      rawPayload)
+                  .toString();
+          if (launchKey.isNotEmpty && launchKey != lastConsumedKey) {
+            LoggerUtil.i(
+              "App opened from local notification (terminated)",
+            );
+            await prefs.setString(_kLastConsumedLaunchNotifKey, launchKey);
+            _pendingNotificationPayload = rawPayload;
+          }
         }
       }
     } catch (e) {
@@ -543,7 +634,7 @@ class NotificationService {
     return map;
   }
 
-  void _handleNotificationResponse(String? payload) {
+  Future<void> _handleNotificationResponse(String? payload) async {
     LoggerUtil.i("Notification response handled: $payload");
     if (payload == null) return;
 
@@ -559,9 +650,59 @@ class NotificationService {
         return;
       }
 
+      // Ensure user has an active session before navigating to protected screens
+      final prefs = await SharedPreferences.getInstance();
+      final isExplicitlyLoggedIn = prefs.getBool('is_logged_in') ?? false;
+      final isAdminLoggedIn = prefs.getBool('admin_is_logged_in') ?? false;
+      final engName = prefs.getString('engineer_name') ?? '';
+      final custEmail = prefs.getString('customer_email') ?? '';
+      final hasSession =
+          isExplicitlyLoggedIn ||
+          isAdminLoggedIn ||
+          engName.isNotEmpty ||
+          custEmail.isNotEmpty;
+      if (!hasSession) {
+        LoggerUtil.i(
+          'No active session on notification tap - queuing payload until login',
+        );
+        _pendingNotificationPayload = payload;
+        return;
+      }
+
+      final activeRoleRaw =
+          (prefs.getString('user_role') ??
+                  (isAdminLoggedIn
+                      ? 'admin'
+                      : (engName.isNotEmpty
+                            ? 'engineer'
+                            : (custEmail.isNotEmpty ? 'customer' : ''))))
+              .toLowerCase();
+      final activeRole = activeRoleRaw == 'owner' ? 'admin' : activeRoleRaw;
+
+      // Deduplicate rapid double-fires for the same notification tap
+      final tapKey = buildNotificationDedupKey(data, fallbackId: payload);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (tapKey.isNotEmpty &&
+          _lastHandledTapKey == tapKey &&
+          nowMs - _lastHandledTapAtMs < 2000) {
+        LoggerUtil.d('Skipping duplicate notification tap: $tapKey');
+        return;
+      }
+      _lastHandledTapKey = tapKey;
+      _lastHandledTapAtMs = nowMs;
+
       final bookingId = extractNotificationTicketId(data);
       final type = (data['type'] ?? data['notificationType'])?.toString();
-      final role = resolveNotificationAudienceRole(data);
+      final targetRole = resolveNotificationAudienceRole(data).toLowerCase();
+      if (targetRole.isNotEmpty &&
+          activeRole.isNotEmpty &&
+          targetRole != activeRole) {
+        LoggerUtil.i(
+          'Skipping notification tap: role mismatch ($targetRole != $activeRole)',
+        );
+        return;
+      }
+      final role = activeRole.isNotEmpty ? activeRole : targetRole;
 
       if (bookingId.isNotEmpty) {
         if (role == 'customer') {
@@ -1117,6 +1258,13 @@ class NotificationService {
 
       if (additionalData != null) {
         notificationData.addAll(additionalData);
+      }
+
+      if (type == 'new_ticket' &&
+          bookingId != null &&
+          bookingId.trim().isNotEmpty &&
+          (notificationData['eventId']?.toString().trim().isEmpty ?? true)) {
+        notificationData['eventId'] = 'new_ticket_${bookingId.trim()}';
       }
 
       await FirestoreService.instance

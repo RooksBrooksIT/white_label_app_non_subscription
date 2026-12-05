@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
+import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/backend/screens/engineer_login_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_dashboard_page.dart';
+import 'package:subscription_rooks_app/frontend/screens/role_selection_screen.dart';
 import 'package:subscription_rooks_app/subscription/access_restricted_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
@@ -74,13 +76,16 @@ class _EngineerloginState extends State<Engineerlogin> {
           MaterialPageRoute(
             builder: (context) =>
                 EngineerPage(
-                  userEmail: '',
+                  userEmail: (result['email'] as String?) ?? '',
                   userName: result['username'],
                   userId: result['userId'] as String?,
                 ),
           ),
           (route) => false,
         );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          NotificationService.instance.markNavigationReadyAndConsumePending();
+        });
       } else {
         _showErrorDialog(result['message']);
       }
@@ -135,18 +140,34 @@ class _EngineerloginState extends State<Engineerlogin> {
     super.dispose();
   }
 
+  void _handleBackPress() {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const RoleSelectionScreen()),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-                icon: const Icon(Icons.arrow_back_ios_new, color: Colors.black),
-                onPressed: () => Navigator.pop(context),
-              ),
-      ),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBackPress();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_ios_new, color: Colors.black),
+            onPressed: _handleBackPress,
+          ),
+        ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -209,15 +230,19 @@ class _EngineerloginState extends State<Engineerlogin> {
                 ),
                 const SizedBox(height: 24),
                 _buildTextField(
-                  label: 'Username',
+                  label: 'Username or Email',
                   controller: _nameController,
                   icon: Icons.person_outline,
                   inputFormatters: [
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
                   validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Enter your username';
-                    if (v.contains(' ')) return 'Username cannot contain spaces';
+                    if (v == null || v.trim().isEmpty) {
+                      return 'Enter your username or email';
+                    }
+                    if (v.contains(' ')) {
+                      return 'Username or email cannot contain spaces';
+                    }
                     return null;
                   },
                 ),
@@ -318,6 +343,7 @@ class _EngineerloginState extends State<Engineerlogin> {
           ),
         ),
       ),
+    ),
     );
   }
 

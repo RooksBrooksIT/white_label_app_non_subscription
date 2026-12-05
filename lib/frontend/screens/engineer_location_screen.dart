@@ -17,8 +17,25 @@ import 'package:subscription_rooks_app/frontend/screens/assigned_tickets_screen.
 
 class EngineerLocationScreen extends StatefulWidget {
   final String engineerName;
+  final String? initialBookingId;
+  final String? initialCustomerName;
+  final String? initialCustomerPhone;
+  final String? initialCustomerAddress;
+  final double? initialCustomerLat;
+  final double? initialCustomerLng;
+  final bool showBackButton;
 
-  const EngineerLocationScreen({super.key, required this.engineerName});
+  const EngineerLocationScreen({
+    super.key,
+    required this.engineerName,
+    this.initialBookingId,
+    this.initialCustomerName,
+    this.initialCustomerPhone,
+    this.initialCustomerAddress,
+    this.initialCustomerLat,
+    this.initialCustomerLng,
+    this.showBackButton = false,
+  });
 
   @override
   State<EngineerLocationScreen> createState() => _EngineerLocationScreenState();
@@ -35,6 +52,10 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
   double? _routeDistanceMeters;
   double? _routeDurationSeconds;
   String? _navigatingBookingId;
+  String? _navCustomerName;
+  String? _navCustomerAddress;
+  String? _navLocationError;
+  bool _isResolvingDestination = false;
   bool _isFetchingRoute = false;
   DateTime? _lastRouteFetchAt;
   latlong.LatLng? _lastRouteFetchOrigin;
@@ -49,6 +70,12 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
     super.initState();
     _checkSubscriptionFeature();
     _listenToLocation();
+    if (widget.initialBookingId != null &&
+        widget.initialBookingId!.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _initCustomerTracking();
+      });
+    }
   }
 
   Future<void> _checkSubscriptionFeature() async {
@@ -196,18 +223,20 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
         backgroundColor: ProfessionalTheme.background(context),
         body: Stack(
           children: [
-            _buildMap(),
+            Positioned.fill(child: _buildMap()),
             Positioned(
-              top: 12,
-              left: 16,
-              right: 16,
+              top: 8,
+              left: 12,
+              right: 12,
               child: SafeArea(
                 bottom: false,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _buildTopOverlay(),
-                    if (_navigatingBookingId != null) ...[
+                    if (_navigatingBookingId != null ||
+                        _isResolvingDestination ||
+                        _navLocationError != null) ...[
                       const SizedBox(height: 10),
                       _buildNavigationInfoOverlay(),
                     ],
@@ -277,7 +306,12 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
                         border: Border.all(color: Colors.red.shade100),
                       ),
                       child: Text(
-                        'Destination',
+                        (_navCustomerName != null &&
+                                _navCustomerName!.isNotEmpty)
+                            ? _navCustomerName!
+                            : 'Customer',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
@@ -292,7 +326,8 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
               ),
             ],
           ),
-        if (_isOnline && _currentLocation != null)
+        if ((_isOnline || _navigatingBookingId != null) &&
+            _currentLocation != null)
           MarkerLayer(
             markers: [
               Marker(
@@ -404,8 +439,31 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          // Status Indicator Pill
-          Container(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.showBackButton) ...[
+                InkWell(
+                  onTap: () => Navigator.pop(context),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: const Icon(
+                      Icons.arrow_back_rounded,
+                      size: 16,
+                      color: Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              // Status Indicator Pill
+              Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: _isOnline
@@ -444,6 +502,8 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
                 ),
               ],
             ),
+          ),
+            ],
           ),
 
           Row(
@@ -690,14 +750,30 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
   }
 
   Widget _buildNavigationInfoOverlay() {
-    if (_navigatingBookingId == null) return const SizedBox.shrink();
+    if (_navigatingBookingId == null &&
+        !_isResolvingDestination &&
+        _navLocationError == null) {
+      return const SizedBox.shrink();
+    }
 
-    final distanceKm = _routeDistanceMeters == null
-        ? null
-        : (_routeDistanceMeters! / 1000.0);
+    final String? distanceText;
+    if (_routeDistanceMeters == null) {
+      distanceText = null;
+    } else if (_routeDistanceMeters! < 1000) {
+      distanceText = '${_routeDistanceMeters!.round()} m away';
+    } else {
+      distanceText =
+          '${(_routeDistanceMeters! / 1000.0).toStringAsFixed(2)} km away';
+    }
     final durationMin = _routeDurationSeconds == null
         ? null
         : (_routeDurationSeconds! / 60.0);
+
+    final titleParts = [
+      ?_navigatingBookingId,
+      if (_navCustomerName != null && _navCustomerName!.isNotEmpty)
+        _navCustomerName!,
+    ];
 
     return Container(
       width: double.infinity,
@@ -713,12 +789,18 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: ProfessionalTheme.primaryExtraLight(context),
+              color: _navLocationError != null
+                  ? const Color(0xFFFEF2F2)
+                  : ProfessionalTheme.primaryExtraLight(context),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(
-              Icons.navigation_rounded,
-              color: ProfessionalTheme.primary(context),
+              _navLocationError != null
+                  ? Icons.location_off_rounded
+                  : Icons.navigation_rounded,
+              color: _navLocationError != null
+                  ? ProfessionalTheme.error
+                  : ProfessionalTheme.primary(context),
             ),
           ),
           const SizedBox(width: 12),
@@ -728,26 +810,50 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Navigation active',
+                  titleParts.isNotEmpty
+                      ? titleParts.join(' · ')
+                      : 'Customer Tracking',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: FontWeight.w900,
                     color: ProfessionalTheme.textPrimary(context),
                   ),
                 ),
+                if (_navCustomerAddress != null &&
+                    _navCustomerAddress!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    _navCustomerAddress!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: ProfessionalTheme.textSecondary(context),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
-                  [
-                    if (distanceKm != null)
-                      '${distanceKm.toStringAsFixed(1)} km',
-                    if (durationMin != null)
-                      '${durationMin.round()} min ETA',
-                    if (_isFetchingRoute) 'Updating route…',
-                  ].join(' • '),
+                  _navLocationError ??
+                      (_isResolvingDestination
+                          ? 'Locating customer address…'
+                          : [
+                              ?distanceText,
+                              if (durationMin != null)
+                                '${durationMin.round()} min ETA',
+                              if (_isFetchingRoute) 'Updating route…',
+                              if (distanceText == null && !_isFetchingRoute)
+                                'Fetching GPS location…',
+                            ].join(' • ')),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: ProfessionalTheme.textSecondary(context),
-                    fontWeight: FontWeight.w600,
+                    color: _navLocationError != null
+                        ? ProfessionalTheme.error
+                        : ProfessionalTheme.primary(context),
+                    fontWeight: FontWeight.w700,
                     fontSize: 12,
                   ),
                 ),
@@ -767,27 +873,97 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
     );
   }
 
-  void _previewDestination(latlong.LatLng destination) {
+  Future<void> _initCustomerTracking() async {
+    final bookingId = widget.initialBookingId?.trim() ?? '';
+    if (bookingId.isEmpty) return;
+
     setState(() {
-      _navDestination = destination;
-      _autoFollow = false;
+      _navigatingBookingId = bookingId;
+      _navCustomerName = widget.initialCustomerName?.trim();
+      _navCustomerAddress = widget.initialCustomerAddress?.trim();
+      _navLocationError = null;
+      _isResolvingDestination = true;
+      _routePoints = [];
+      _routeDistanceMeters = null;
+      _routeDurationSeconds = null;
     });
-    _mapController.move(destination, 15.5);
+
+    latlong.LatLng? destination;
+    if (widget.initialCustomerLat != null && widget.initialCustomerLng != null) {
+      destination = latlong.LatLng(
+        widget.initialCustomerLat!,
+        widget.initialCustomerLng!,
+      );
+    } else if (_navCustomerAddress != null &&
+        _navCustomerAddress!.isNotEmpty &&
+        _navCustomerAddress!.toLowerCase() != 'address not available') {
+      destination = await _geocodeAddress(_navCustomerAddress!);
+    }
+
+    if (!mounted) return;
+    setState(() => _isResolvingDestination = false);
+
+    if (destination == null) {
+      setState(() {
+        _navLocationError =
+            'Customer coordinates unavailable for this address.';
+      });
+      _showSnackBar(
+        'Unable to locate customer address on map.',
+        ProfessionalTheme.warning,
+      );
+      return;
+    }
+
+    await _startNavigation(
+      bookingId: bookingId,
+      destination: destination,
+      requireOnline: false,
+    );
+  }
+
+  Future<latlong.LatLng?> _geocodeAddress(String address) async {
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'format': 'json',
+        'limit': '1',
+        'q': address,
+      });
+      final res = await http
+          .get(uri, headers: {'User-Agent': 'ServNexApp/1.0'})
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final list = jsonDecode(res.body) as List<dynamic>;
+      if (list.isEmpty) return null;
+      final first = list.first as Map<String, dynamic>;
+      final lat = double.tryParse(first['lat']?.toString() ?? '');
+      final lon = double.tryParse(first['lon']?.toString() ?? '');
+      if (lat == null || lon == null) return null;
+      return latlong.LatLng(lat, lon);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _startNavigation({
     required String bookingId,
     required latlong.LatLng destination,
+    bool requireOnline = true,
   }) async {
-    if (!_isOnline) {
+    if (requireOnline && !_isOnline) {
       _showSnackBar('Go online to start navigation', ProfessionalTheme.warning);
       return;
     }
 
     final hasPermission = await _ensureLocationPermission();
     if (!hasPermission) {
+      if (mounted) {
+        setState(() {
+          _navLocationError = 'Location permission or GPS is disabled.';
+        });
+      }
       _showSnackBar(
-        'Location permission required for navigation',
+        'Location permission required for tracking',
         ProfessionalTheme.error,
       );
       return;
@@ -796,6 +972,7 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
     setState(() {
       _navigatingBookingId = bookingId;
       _navDestination = destination;
+      _navLocationError = null;
       _routePoints = [];
       _routeDistanceMeters = null;
       _routeDurationSeconds = null;
@@ -809,33 +986,74 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
             accuracy: LocationAccuracy.bestForNavigation,
             distanceFilter: 8,
           ),
-        ).listen((pos) async {
-          final origin = latlong.LatLng(pos.latitude, pos.longitude);
-          if (!mounted) return;
+        ).listen(
+          (pos) async {
+            final origin = latlong.LatLng(pos.latitude, pos.longitude);
+            if (!mounted) return;
 
-          setState(() {
-            _currentLocation = origin;
-          });
+            final directMeters = const latlong.Distance().as(
+              latlong.LengthUnit.Meter,
+              origin,
+              destination,
+            );
 
-          if (_autoFollow) {
-            _mapController.move(origin, _mapController.camera.zoom);
-          }
+            setState(() {
+              _currentLocation = origin;
+              _routeDistanceMeters ??= directMeters;
+              if (_routePoints.length <= 2) {
+                _routePoints = [origin, destination];
+                _routeDistanceMeters = directMeters;
+              }
+            });
 
-          await _maybeRefreshRoute(origin: origin, destination: destination);
-        });
+            if (_autoFollow) {
+              _mapController.move(origin, _mapController.camera.zoom);
+            }
 
-    // immediate route fetch
-    final pos = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-      ),
-    );
-    final origin = latlong.LatLng(pos.latitude, pos.longitude);
-    if (!mounted) return;
-    setState(() {
-      _currentLocation = origin;
-    });
-    await _refreshRoute(origin: origin, destination: destination);
+            await _maybeRefreshRoute(origin: origin, destination: destination);
+          },
+          onError: (e) {
+            if (mounted) {
+              setState(() {
+                _navLocationError = 'Unable to read live GPS location.';
+              });
+            }
+          },
+        );
+
+    // immediate position & route fetch
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+        ),
+      );
+      final origin = latlong.LatLng(pos.latitude, pos.longitude);
+      if (!mounted) return;
+      final directMeters = const latlong.Distance().as(
+        latlong.LengthUnit.Meter,
+        origin,
+        destination,
+      );
+      setState(() {
+        _currentLocation = origin;
+        _routeDistanceMeters = directMeters;
+        _routePoints = [origin, destination];
+      });
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: LatLngBounds.fromPoints([origin, destination]),
+          padding: const EdgeInsets.fromLTRB(48, 170, 48, 96),
+        ),
+      );
+      await _refreshRoute(origin: origin, destination: destination);
+    } catch (_) {
+      if (!mounted) return;
+      _mapController.move(destination, 15.5);
+      setState(() {
+        _navLocationError = 'Waiting for GPS signal; showing customer pin.';
+      });
+    }
   }
 
   void _stopNavigation() {
@@ -844,6 +1062,10 @@ class _EngineerLocationScreenState extends State<EngineerLocationScreen> {
     if (!mounted) return;
     setState(() {
       _navigatingBookingId = null;
+      _navCustomerName = null;
+      _navCustomerAddress = null;
+      _navLocationError = null;
+      _isResolvingDestination = false;
       _navDestination = null;
       _routePoints = [];
       _routeDistanceMeters = null;

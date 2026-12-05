@@ -292,6 +292,7 @@ class ReminderScheduleEntry {
   final String status; // 'pending' | 'sent' | 'cancelled' | 'failed'
   final DateTime? sentAt;
   final bool inAppDelivered;
+  final bool pushDelivered;
   final bool emailDelivered;
   final String? errorMessage;
 
@@ -303,6 +304,7 @@ class ReminderScheduleEntry {
     this.status = 'pending',
     this.sentAt,
     this.inAppDelivered = false,
+    this.pushDelivered = false,
     this.emailDelivered = false,
     this.errorMessage,
   });
@@ -315,6 +317,7 @@ class ReminderScheduleEntry {
     String? status,
     DateTime? sentAt,
     bool? inAppDelivered,
+    bool? pushDelivered,
     bool? emailDelivered,
     String? errorMessage,
   }) {
@@ -326,6 +329,7 @@ class ReminderScheduleEntry {
       status: status ?? this.status,
       sentAt: sentAt ?? this.sentAt,
       inAppDelivered: inAppDelivered ?? this.inAppDelivered,
+      pushDelivered: pushDelivered ?? this.pushDelivered,
       emailDelivered: emailDelivered ?? this.emailDelivered,
       errorMessage: errorMessage ?? this.errorMessage,
     );
@@ -340,6 +344,7 @@ class ReminderScheduleEntry {
       'status': status,
       if (sentAt != null) 'sentAtMs': sentAt!.toUtc().millisecondsSinceEpoch,
       'inAppDelivered': inAppDelivered,
+      'pushDelivered': pushDelivered,
       'emailDelivered': emailDelivered,
       if (errorMessage != null) 'errorMessage': errorMessage,
     };
@@ -355,6 +360,7 @@ class ReminderScheduleEntry {
       status: (map['status'] ?? 'pending').toString().toLowerCase(),
       sentAt: parseReminderTimestamp(map['sentAt']),
       inAppDelivered: map['inAppDelivered'] == true,
+      pushDelivered: map['pushDelivered'] == true,
       emailDelivered: map['emailDelivered'] == true,
       errorMessage: map['errorMessage']?.toString(),
     );
@@ -783,7 +789,13 @@ class ReminderTicketContext {
   /// to the reminder module's canonical customer types (`'amc'` or `'normal'`).
   String get normalizedCustomerType {
     final lower = customerType.trim().toLowerCase();
-    return lower.contains('amc') ? 'amc' : 'normal';
+    if (lower.contains('amc')) return 'amc';
+    if (customerId.trim().toUpperCase().startsWith('AMC') ||
+        ticketId.trim().toUpperCase().startsWith('AMC') ||
+        jobType.trim().toLowerCase() == 'amc') {
+      return 'amc';
+    }
+    return 'normal';
   }
 
   String get cleanDeviceType => _clean(deviceType);

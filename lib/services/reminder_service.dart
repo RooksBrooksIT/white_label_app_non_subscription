@@ -1421,80 +1421,100 @@ class ReminderService {
       currentUser: currentUser,
     );
 
+    final normalizedTarget = targetStatus.trim().toLowerCase();
+    final isTerminalTarget = normalizedTarget == 'completed' ||
+        normalizedTarget == 'renewed' ||
+        normalizedTarget == 'cancelled';
+
     final docRef = FirestoreService.instance
         .collection(remindersCollection, tenantId: effectiveTenant)
         .doc(reminderId);
-    final snap = await docRef.get();
-    if (!snap.exists) {
-      throw const ReminderOperationException('Reminder not found.');
-    }
-
-    final d = snap.data()!;
-    final previousStatus = d['status']?.toString();
-    final dueDate = parseReminderTimestamp(d['dueDate']) ?? DateTime.now();
-    final rawSchedules = (d['reminderSchedules'] is List)
-        ? (d['reminderSchedules'] as List).whereType<Map>().toList()
-        : <Map>[];
-
-    final isTerminal = targetStatus == 'completed' ||
-        targetStatus == 'renewed' ||
-        targetStatus == 'cancelled';
-
-    final updatedSchedules = rawSchedules.map((s) {
-      final copy = Map<String, dynamic>.from(s);
-      if (isTerminal && copy['status'] == 'pending') {
-        copy['status'] = 'cancelled';
-      }
-      return copy;
-    }).toList();
-
-    String resolvedStatus = targetStatus;
-    if (targetStatus == 'upcoming') {
-      resolvedStatus = _computeStatusDirect(
-        dueDate: dueDate,
-        schedules: updatedSchedules
-            .map((m) => ReminderScheduleEntry.fromMap(m))
-            .toList(),
-        currentStatus: 'upcoming',
-      );
-    }
-
-    final isScheduledActive = !isTerminal &&
-        updatedSchedules.any((s) => s['status'] == 'pending');
-
-    final updates = <String, dynamic>{
-      'status': resolvedStatus,
-      'reminderSchedules': updatedSchedules,
-      'isScheduledActive': isScheduledActive,
-      'updatedByUid': currentUser.uid,
-      'updatedAt': FieldValue.serverTimestamp(),
-      if (resolvedStatus == 'completed')
-        'completedAt': FieldValue.serverTimestamp(),
-      if (resolvedStatus == 'renewed')
-        'renewedAt': FieldValue.serverTimestamp(),
-      if (resolvedStatus == 'cancelled') ...{
-        'cancelledAt': FieldValue.serverTimestamp(),
-        'cancellationReason': note,
-      },
-    };
-
     final historyRef = docRef.collection('history').doc();
-    final batch = FirebaseFirestore.instance.batch();
-    batch.update(docRef, updates);
-    batch.set(historyRef, {
-      'id': historyRef.id,
-      'action': resolvedStatus,
-      'actorUid': currentUser.uid,
-      'actorEmail': caller['email'],
-      'actorName': caller['name'],
-      'details': note.isNotEmpty
-          ? note
-          : 'Status changed from $previousStatus to $resolvedStatus',
-      'previousStatus': previousStatus,
-      'newStatus': resolvedStatus,
-      'metadata': <String, dynamic>{},
-      'timestamp': FieldValue.serverTimestamp(),
+
+    await FirebaseFirestore.instance.runTransaction((tx) async {
+      final snap = await tx.get(docRef);
+      if (!snap.exists) {
+        throw const ReminderOperationException('Reminder not found.');
+      }
+
+      final d = snap.data()!;
+      final previousStatus = (d['status'] ?? '').toString().trim().toLowerCase();
+      if (previousStatus == normalizedTarget) {
+        return;
+      }
+      final isPrevTerminal = previousStatus == 'completed' ||
+          previousStatus == 'renewed' ||
+          previousStatus == 'cancelled';
+      if (isPrevTerminal && isTerminalTarget) {
+        throw ReminderOperationException(
+          'Reminder is already marked as ${previousStatus.toUpperCase()}. Reopen it first before changing status.',
+        );
+      }
+
+      final dueDate = parseReminderTimestamp(d['dueDate']) ?? DateTime.now();
+      final rawSchedules = (d['reminderSchedules'] is List)
+          ? (d['reminderSchedules'] as List).whereType<Map>().toList()
+          : <Map>[];
+
+      final updatedSchedules = rawSchedules.map((s) {
+        final copy = Map<String, dynamic>.from(s);
+        if (isTerminalTarget && copy['status'] == 'pending') {
+          copy['status'] = 'cancelled';
+        }
+        return copy;
+      }).toList();
+
+      String resolvedStatus = normalizedTarget;
+      if (normalizedTarget == 'upcoming') {
+        resolvedStatus = _computeStatusDirect(
+          dueDate: dueDate,
+          schedules: updatedSchedules
+              .map((m) => ReminderScheduleEntry.fromMap(m))
+              .toList(),
+          currentStatus: 'upcoming',
+        );
+      }
+
+      final isScheduledActive = !isTerminalTarget &&
+          updatedSchedules.any((s) => s['status'] == 'pending');
+
+      final updates = <String, dynamic>{
+        'status': resolvedStatus,
+        'reminderSchedules': updatedSchedules,
+        'isScheduledActive': isScheduledActive,
+        'updatedByUid': currentUser.uid,
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (resolvedStatus == 'completed')
+          'completedAt': FieldValue.serverTimestamp(),
+        if (resolvedStatus == 'renewed')
+          'renewedAt': FieldValue.serverTimestamp(),
+        if (resolvedStatus == 'cancelled') ...{
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancellationReason': note,
+        },
+        if (normalizedTarget == 'upcoming') ...{
+          'completedAt': FieldValue.delete(),
+          'renewedAt': FieldValue.delete(),
+          'cancelledAt': FieldValue.delete(),
+          'cancellationReason': FieldValue.delete(),
+        },
+      };
+
+      tx.update(docRef, updates);
+      tx.set(historyRef, {
+        'id': historyRef.id,
+        'action': resolvedStatus,
+        'actorUid': currentUser.uid,
+        'actorEmail': caller['email'],
+        'actorName': caller['name'],
+        'details': note.isNotEmpty
+            ? note
+            : 'Status changed from $previousStatus to $resolvedStatus',
+        'previousStatus': previousStatus,
+        'newStatus': resolvedStatus,
+        'metadata': <String, dynamic>{},
+        'timestamp': FieldValue.serverTimestamp(),
+      });
     });
-    await batch.commit();
   }
 }

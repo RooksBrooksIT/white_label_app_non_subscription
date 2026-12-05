@@ -42,13 +42,14 @@ class EngineerLoginBackend {
   }
 
   static Future<Map<String, dynamic>> login(
-    String username,
+    String usernameOrEmail,
     String password,
     String referralCode,
   ) async {
     try {
-      final cleanUsername = username.replaceAll(RegExp(r'\s+'), '').trim();
+      final cleanInput = usernameOrEmail.replaceAll(RegExp(r'\s+'), '').trim();
       final cleanReferralCode = referralCode.replaceAll(RegExp(r'\s+'), '').trim();
+      final isEmailInput = cleanInput.contains('@');
 
       // 1. Identify Tenant via Referral Code
       final referralData = await FirestoreService.instance
@@ -59,38 +60,60 @@ class EngineerLoginBackend {
       final tenantId = referralData['tenantId']!;
       final referralAppId = referralData['appId'] ?? 'data';
 
-      // 2. Query Engineer within the specific Organization
+      // 2. Query Engineer within the specific Organization (by Username or Email)
       var querySnapshot = await FirestoreService.instance
           .collection('EngineerLogin', tenantId: tenantId)
-          .where('Username', isEqualTo: cleanUsername)
+          .where(isEmailInput ? 'Email' : 'Username', isEqualTo: cleanInput)
           .where('Password', isEqualTo: password)
           .get();
 
-      // 3. Compatibility fallback for existing records with spaces (e.g. 'alen roy')
-      if (querySnapshot.docs.isEmpty) {
+      if (isEmailInput && querySnapshot.docs.isEmpty) {
+        querySnapshot = await FirestoreService.instance
+            .collection('EngineerLogin', tenantId: tenantId)
+            .where('email', isEqualTo: cleanInput)
+            .where('Password', isEqualTo: password)
+            .get();
+      }
+
+      var matchedDoc =
+          querySnapshot.docs.isNotEmpty ? querySnapshot.docs.first : null;
+
+      // 3. Compatibility fallback (case-insensitive email or legacy usernames with spaces)
+      if (matchedDoc == null) {
         final legacySnapshot = await FirestoreService.instance
             .collection('EngineerLogin', tenantId: tenantId)
             .where('Password', isEqualTo: password)
             .get();
 
-        for (final doc in legacySnapshot.docs) {
-          final storedUsername = doc.data()['Username']?.toString() ?? '';
-          final storedClean =
-              storedUsername.replaceAll(RegExp(r'\s+'), '').trim();
-          if (storedClean.toLowerCase() == cleanUsername.toLowerCase()) {
-            // Found existing user record with spaces - auto-migrate to clean username
-            await doc.reference.update({'Username': cleanUsername});
-            querySnapshot = await FirestoreService.instance
-                .collection('EngineerLogin', tenantId: tenantId)
-                .where('Username', isEqualTo: cleanUsername)
-                .where('Password', isEqualTo: password)
-                .get();
-            break;
+        if (isEmailInput) {
+          final lowerEmail = cleanInput.toLowerCase();
+          for (final doc in legacySnapshot.docs) {
+            final data = doc.data();
+            final storedEmail = (data['Email'] ?? data['email'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+            if (storedEmail.isNotEmpty && storedEmail == lowerEmail) {
+              matchedDoc = doc;
+              break;
+            }
+          }
+        } else {
+          for (final doc in legacySnapshot.docs) {
+            final storedUsername = doc.data()['Username']?.toString() ?? '';
+            final storedClean =
+                storedUsername.replaceAll(RegExp(r'\s+'), '').trim();
+            if (storedClean.toLowerCase() == cleanInput.toLowerCase()) {
+              // Found existing user record with spaces - auto-migrate to clean username
+              await doc.reference.update({'Username': cleanInput});
+              matchedDoc = doc;
+              break;
+            }
           }
         }
       }
 
-      if (querySnapshot.docs.isNotEmpty) {
+      if (matchedDoc != null) {
         // 4. Check Organization Subscription
         final isSubscribed = await FirestoreService.instance.isTenantActive(
           tenantId: tenantId,
@@ -110,11 +133,16 @@ class EngineerLoginBackend {
           debugPrint('Anonymous Auth failed (login): $e');
         }
 
-        final engineerDocData = querySnapshot.docs.first.data();
-        final email = (engineerDocData['Email'] ?? engineerDocData['email'] ?? '') as String;
+        final engineerDocData = matchedDoc.data();
+        final resolvedUsername =
+            (engineerDocData['Username'] ?? cleanInput).toString().trim();
+        final email =
+            (engineerDocData['Email'] ?? engineerDocData['email'] ?? '')
+                .toString()
+                .trim();
 
         SharedPreferences prefs = await SharedPreferences.getInstance();
-        await prefs.setString('engineerName', cleanUsername);
+        await prefs.setString('engineerName', resolvedUsername);
         if (email.isNotEmpty) {
           await prefs.setString('engineerEmail', email);
         }
@@ -122,11 +150,15 @@ class EngineerLoginBackend {
         await prefs.setBool('app_is_registered', true);
         await prefs.setString('user_role', 'engineer');
         await prefs.setString('last_role', 'engineer');
-        await registerFcmToken(cleanUsername, tenantId: tenantId, email: email);
+        await registerFcmToken(
+          resolvedUsername,
+          tenantId: tenantId,
+          email: email,
+        );
 
         // Save persistent session via AuthStateService
         await AuthStateService.instance.saveEngineerSession(
-          username: cleanUsername,
+          username: resolvedUsername,
           tenantId: tenantId,
           email: email.isNotEmpty ? email : null,
         );
@@ -137,14 +169,19 @@ class EngineerLoginBackend {
         // Mark engineer as online
         await FirestoreService.instance.updateEngineerStatus(
           tenantId: tenantId,
-          username: cleanUsername,
+          username: resolvedUsername,
           isOnline: true,
         );
 
-        final engineerDocId = querySnapshot.docs.first.id;
+        final engineerDocId = matchedDoc.id;
         await prefs.setString('engineerUserId', engineerDocId);
 
-        return {'success': true, 'username': cleanUsername, 'userId': engineerDocId};
+        return {
+          'success': true,
+          'username': resolvedUsername,
+          'email': email,
+          'userId': engineerDocId,
+        };
       } else {
         return {
           'success': false,

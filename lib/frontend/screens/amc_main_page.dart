@@ -17,6 +17,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/services/app_tour_service.dart';
 import 'package:subscription_rooks_app/widgets/interactive_tour/tour_step_model.dart';
+import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart'
+    show computeTicketPagination;
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 
 class AMCTrackMyService extends StatefulWidget {
   final String customerName;
@@ -67,6 +70,9 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
   Timer? _timer;
   int _selectedTabIndex = 0; // 0: Live Tracking, 1: Completed & Delivered
   bool _hasAutoSwitchedTab = false;
+  static const int _pageSize = 10;
+  int _livePage = 1;
+  int _completedPage = 1;
 
   @override
   void initState() {
@@ -383,6 +389,19 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
                 });
               }
 
+              final activePage = _selectedTabIndex == 0 ? _livePage : _completedPage;
+              final pagination = computeTicketPagination(
+                totalCount: displayedTickets.length,
+                pageSize: _pageSize,
+                requestedPage: activePage,
+              );
+              final pagedTickets = displayedTickets.isEmpty
+                  ? const <DocumentSnapshot>[]
+                  : displayedTickets.sublist(
+                      pagination.startIndex,
+                      pagination.endIndex,
+                    );
+
               return Column(
                 children: [
                   _buildHeaderDecoration(),
@@ -398,11 +417,11 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
                               left: 16,
                               right: 16,
                               top: 8,
-                              bottom: 32,
+                              bottom: 16,
                             ),
-                            itemCount: displayedTickets.length,
+                            itemCount: pagedTickets.length,
                             itemBuilder: (context, index) {
-                              final doc = displayedTickets[index];
+                              final doc = pagedTickets[index];
                               final data =
                                   (doc.data() as Map<String, dynamic>?) ?? {};
                               final documentId = doc.id;
@@ -413,6 +432,28 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
                             },
                           ),
                   ),
+                  if (displayedTickets.isNotEmpty)
+                    SafeArea(
+                      top: false,
+                      child: CompactPaginationBar(
+                        currentPage: pagination.currentPage,
+                        totalPages: pagination.totalPages,
+                        startIndex: pagination.startIndex,
+                        endIndex: pagination.endIndex,
+                        totalCount: displayedTickets.length,
+                        itemLabel: 'tickets',
+                        primaryColor: Theme.of(context).primaryColor,
+                        onPageChanged: (p) {
+                          setState(() {
+                            if (_selectedTabIndex == 0) {
+                              _livePage = p;
+                            } else {
+                              _completedPage = p;
+                            }
+                          });
+                        },
+                      ),
+                    ),
                 ],
               );
             },
@@ -2792,60 +2833,14 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                         ),
                       ],
                     ),
-                    // Progress Tracker (Shown in collapsed view for Live In-Progress tickets OR Cancelled tickets)
+                    // Progress Tracker (Shown in collapsed view for Live tickets OR Cancelled tickets)
                     if (!isCompleted || isCanceled) ...[
                       const SizedBox(height: 8),
                       _buildStatusTracker(widget.data),
                     ],
-                    // Quick device info (always visible)
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        _buildInfoItem(
-                          Icons.devices_rounded,
-                          "Device",
-                          deviceBrand,
-                        ),
-                        const SizedBox(width: 8),
-                        _buildInfoItem(
-                          Icons.category_rounded,
-                          "Type",
-                          deviceType,
-                        ),
-                      ],
-                    ),
-                    // Quick amount info (always visible - synced from Admin)
-                    Builder(
-                      builder: (context) {
-                        final rawAmt = widget.data['amount'];
-                        final amtValue =
-                            double.tryParse(rawAmt?.toString() ?? '0') ?? 0.0;
-                        final paymentAmt =
-                            double.tryParse(
-                              widget.data['paymentDetails']?.toString() ?? '0',
-                            ) ??
-                            0.0;
-                        final finalAmt = amtValue > 0 ? amtValue : paymentAmt;
-                        return Column(
-                          children: [
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                _buildInfoItem(
-                                  Icons.currency_rupee_rounded,
-                                  "Service Amount",
-                                  finalAmt <= 0
-                                      ? 'Awaiting admin update'
-                                      : _formatAmount(finalAmt),
-                                ),
-                              ],
-                            ),
-                          ],
-                        );
-                      },
-                    ),
                     // Customer Star Rating Section (Visible when service is completed)
                     if (isCompleted && !isCanceled) ...[
+                      const SizedBox(height: 8),
                       _buildRatingSection(widget.data),
                     ],
                   ],
@@ -2871,6 +2866,22 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                     _buildStatusTracker(widget.data),
                     const SizedBox(height: 10),
                   ],
+                  Row(
+                    children: [
+                      _buildInfoItem(
+                        Icons.devices_rounded,
+                        "Device",
+                        deviceBrand,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildInfoItem(
+                        Icons.category_rounded,
+                        "Type",
+                        deviceType,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       _buildInfoItem(Icons.work_rounded, "Job", jobType),

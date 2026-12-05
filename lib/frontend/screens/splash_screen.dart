@@ -137,7 +137,11 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      NotificationService.instance.markNavigationReadyAndConsumePending();
+      if (target is RoleSelectionScreen) {
+        NotificationService.instance.markNavigationReady();
+      } else {
+        NotificationService.instance.markNavigationReadyAndConsumePending();
+      }
       // Check for available optional update once target screen is mounted
       AppUpdateService.instance.checkForUpdate();
     });

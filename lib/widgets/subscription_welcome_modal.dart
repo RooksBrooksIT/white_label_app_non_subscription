@@ -22,10 +22,14 @@ class SubscriptionWelcomeModal extends StatelessWidget {
   // Helper to resolve plan color dynamically
   Color _getPlanColor(String name) {
     final lowerName = name.toLowerCase();
-    if (lowerName.contains('silver')) return const Color(0xFF64748B); // Slate Silver
-    if (lowerName.contains('gold')) return const Color(0xFFF59E0B); // Amber Gold
-    if (lowerName.contains('platinum')) return const Color(0xFF6366F1); // Indigo Platinum
-    if (lowerName.contains('trial')) return const Color(0xFF0EA5E9); // Sky Blue Trial
+    if (lowerName.contains('silver'))
+      return const Color(0xFF64748B); // Slate Silver
+    if (lowerName.contains('gold'))
+      return const Color(0xFFF59E0B); // Amber Gold
+    if (lowerName.contains('platinum'))
+      return const Color(0xFF6366F1); // Indigo Platinum
+    if (lowerName.contains('trial'))
+      return const Color(0xFF0EA5E9); // Sky Blue Trial
     return const Color(0xFF0F172A); // Default Slate
   }
 
@@ -95,7 +99,6 @@ class SubscriptionWelcomeModal extends StatelessWidget {
         'Automated Attendance System',
         'Barcode / QR Code Management',
         'Full Report Export & Analytics',
-        '24/7 Dedicated Priority Support',
       ];
     }
     return [
@@ -191,9 +194,7 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                   Container(
                     height: 6,
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: planGradient,
-                      ),
+                      gradient: LinearGradient(colors: planGradient),
                     ),
                   ),
 
@@ -250,7 +251,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                             fontSize: 22,
                             fontWeight: FontWeight.w800,
                             letterSpacing: -0.5,
-                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF0F172A),
                           ),
                           textAlign: TextAlign.center,
                         ),
@@ -261,7 +264,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                           style: GoogleFonts.inter(
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
-                            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                            color: isDark
+                                ? const Color(0xFF94A3B8)
+                                : const Color(0xFF64748B),
                           ),
                           textAlign: TextAlign.center,
                         ),
@@ -270,11 +275,12 @@ class SubscriptionWelcomeModal extends StatelessWidget {
 
                         // Plan Tier Pill
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 5,
+                          ),
                           decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: planGradient,
-                            ),
+                            gradient: LinearGradient(colors: planGradient),
                             borderRadius: BorderRadius.circular(20),
                             boxShadow: [
                               BoxShadow(
@@ -299,7 +305,10 @@ class SubscriptionWelcomeModal extends StatelessWidget {
 
                         // Status & Billing Dual Card
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
                           decoration: BoxDecoration(
                             color: isDark
                                 ? const Color(0xFF0F172A).withValues(alpha: 0.6)
@@ -320,7 +329,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     Container(
                                       padding: const EdgeInsets.all(7),
                                       decoration: BoxDecoration(
-                                        color: primaryColor.withValues(alpha: 0.08),
+                                        color: primaryColor.withValues(
+                                          alpha: 0.08,
+                                        ),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: Icon(
@@ -332,13 +343,16 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             'Billing Cycle',
                                             style: GoogleFonts.inter(
                                               fontSize: 11,
-                                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                              color: isDark
+                                                  ? const Color(0xFF94A3B8)
+                                                  : const Color(0xFF64748B),
                                               fontWeight: FontWeight.w500,
                                             ),
                                           ),
@@ -347,7 +361,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                             style: GoogleFonts.inter(
                                               fontSize: 13,
                                               fontWeight: FontWeight.w700,
-                                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                              color: isDark
+                                                  ? Colors.white
+                                                  : const Color(0xFF0F172A),
                                             ),
                                           ),
                                         ],
@@ -370,7 +386,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     Container(
                                       padding: const EdgeInsets.all(7),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                                        color: const Color(
+                                          0xFF10B981,
+                                        ).withValues(alpha: 0.1),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: const Icon(
@@ -382,13 +400,16 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             'Status',
                                             style: GoogleFonts.inter(
                                               fontSize: 11,
-                                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                              color: isDark
+                                                  ? const Color(0xFF94A3B8)
+                                                  : const Color(0xFF64748B),
                                               fontWeight: FontWeight.w500,
                                             ),
                                           ),
@@ -443,7 +464,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     style: GoogleFonts.inter(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
-                                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                      color: isDark
+                                          ? Colors.white
+                                          : const Color(0xFF0F172A),
                                     ),
                                   ),
                                 ],
@@ -453,13 +476,20 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                 children: limits.entries.map((entry) {
                                   return Expanded(
                                     child: Container(
-                                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                        horizontal: 4,
+                                      ),
                                       decoration: BoxDecoration(
-                                        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                        color: isDark
+                                            ? const Color(0xFF1E293B)
+                                            : Colors.white,
                                         borderRadius: BorderRadius.circular(12),
                                         border: Border.all(
                                           color: isDark
-                                              ? Colors.white.withValues(alpha: 0.06)
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.06,
+                                                )
                                               : const Color(0xFFE2E8F0),
                                         ),
                                       ),
@@ -470,7 +500,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                             style: GoogleFonts.inter(
                                               fontSize: 10.5,
                                               fontWeight: FontWeight.w500,
-                                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                                              color: isDark
+                                                  ? const Color(0xFF94A3B8)
+                                                  : const Color(0xFF64748B),
                                             ),
                                           ),
                                           const SizedBox(height: 2),
@@ -479,7 +511,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                             style: GoogleFonts.inter(
                                               fontSize: 12,
                                               fontWeight: FontWeight.w700,
-                                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                              color: isDark
+                                                  ? Colors.white
+                                                  : const Color(0xFF0F172A),
                                             ),
                                             textAlign: TextAlign.center,
                                           ),
@@ -503,7 +537,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                              color: isDark
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
                             ),
                           ),
                         ),
@@ -536,7 +572,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                                     benefits[index],
                                     style: GoogleFonts.inter(
                                       fontSize: 13,
-                                      color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+                                      color: isDark
+                                          ? const Color(0xFFCBD5E1)
+                                          : const Color(0xFF334155),
                                       fontWeight: FontWeight.w500,
                                     ),
                                   ),
@@ -554,7 +592,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                           style: GoogleFonts.inter(
                             fontSize: 12,
                             fontStyle: FontStyle.italic,
-                            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                            color: isDark
+                                ? const Color(0xFF94A3B8)
+                                : const Color(0xFF64748B),
                           ),
                           textAlign: TextAlign.center,
                         ),
@@ -603,7 +643,9 @@ class SubscriptionWelcomeModal extends StatelessWidget {
                         TextButton(
                           onPressed: onViewDetails,
                           style: TextButton.styleFrom(
-                            foregroundColor: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                            foregroundColor: isDark
+                                ? const Color(0xFF94A3B8)
+                                : const Color(0xFF64748B),
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
+import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/amc_main_page.dart';
 import 'package:subscription_rooks_app/backend/screens/amc_customerlogin_page.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -41,11 +42,11 @@ class _AMCLoginPageState extends State<AMCLoginPage>
 
   Future<void> login() async {
     final cleanReferralCode = referralCodeController.text.replaceAll(RegExp(r'\s+'), '').trim();
-    final cleanEmail = emailController.text.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+    final cleanLoginInput = emailController.text.trim();
     final cleanPassword = passwordController.text.trim();
 
     if (cleanReferralCode.isEmpty ||
-        cleanEmail.isEmpty ||
+        cleanLoginInput.isEmpty ||
         cleanPassword.isEmpty) {
       _showSnackBar('Please fill all fields.');
       return;
@@ -54,7 +55,7 @@ class _AMCLoginPageState extends State<AMCLoginPage>
     setState(() => _isLoading = true);
 
     final result = await AMCLoginBackend.login(
-      cleanEmail,
+      cleanLoginInput,
       cleanPassword,
       cleanReferralCode,
     );
@@ -65,6 +66,9 @@ class _AMCLoginPageState extends State<AMCLoginPage>
         MaterialPageRoute(builder: (context) => const AMCCustomerMainPage()),
         (route) => false,
       );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        NotificationService.instance.markNavigationReadyAndConsumePending();
+      });
     } else {
       _showSnackBar(result['message']);
     }
@@ -141,13 +145,10 @@ class _AMCLoginPageState extends State<AMCLoginPage>
                   ),
                   const SizedBox(height: 24),
                   _buildTextField(
-                    label: 'Email Address',
+                    label: 'Username or Email',
                     controller: emailController,
-                    icon: Icons.email_outlined,
-                    keyboardType: TextInputType.emailAddress,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.deny(RegExp(r'\s')),
-                    ],
+                    icon: Icons.person_outline,
+                    keyboardType: TextInputType.text,
                   ),
                   const SizedBox(height: 24),
                   _buildTextField(

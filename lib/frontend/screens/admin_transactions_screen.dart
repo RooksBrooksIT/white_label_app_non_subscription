@@ -21,14 +21,6 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
   // ── State ─────────────────────────────────────
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
-  String _selectedStatusFilter = 'All';
-
-  final List<String> _statusFilters = [
-    'All',
-    'Active',
-    'Inactive',
-    'Expired',
-  ];
 
   @override
   void dispose() {
@@ -103,20 +95,6 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
             letterSpacing: -0.4,
           ),
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: CircleAvatar(
-              backgroundColor: const Color(0xFFF1F5F9),
-              child: IconButton(
-                icon: Icon(Icons.refresh_rounded,
-                    color: primaryColor, size: 20),
-                onPressed: () => setState(() {}),
-                tooltip: 'Refresh Subscriptions',
-              ),
-            ),
-          ),
-        ],
       ),
 
       body: ResponsiveWrapper(
@@ -191,95 +169,9 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
                     });
                   },
                 ),
-                const SizedBox(height: 12),
-
-                // ── Filter Pills Row ───────────
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _statusFilters.map((filter) {
-                      final isSelected =
-                          _selectedStatusFilter.toLowerCase() ==
-                              filter.toLowerCase();
-                      final statusColor = _getStatusColor(filter);
-
-                      return GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _selectedStatusFilter = filter;
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          margin: const EdgeInsets.only(right: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? (filter == 'All'
-                                    ? primaryColor
-                                    : statusColor)
-                                : const Color(0xFFF1F5F9),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isSelected
-                                  ? (filter == 'All'
-                                      ? primaryColor
-                                      : statusColor)
-                                  : const Color(0xFFE2E8F0),
-                              width: 1,
-                            ),
-                            boxShadow: isSelected
-                                ? [
-                                    BoxShadow(
-                                      color: (filter == 'All'
-                                              ? primaryColor
-                                              : statusColor)
-                                          .withValues(alpha: 0.25),
-                                      blurRadius: 6,
-                                      offset: const Offset(0, 2),
-                                    )
-                                  ]
-                                : [],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (isSelected) ...[
-                                const Icon(
-                                  Icons.check_rounded,
-                                  size: 14,
-                                  color: Colors.white,
-                                ),
-                                const SizedBox(width: 5),
-                              ],
-                              Text(
-                                filter,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  color: isSelected
-                                      ? Colors.white
-                                      : const Color(0xFF64748B),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
               ],
             ),
           ),
-
-          // ── Stats Summary Banner ───────────────────
-          _buildStatsSummary(tenantId, appId),
 
           // ── Subscriptions List Stream ──────────────
           Expanded(
@@ -314,20 +206,12 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
                   );
                 }
 
-                // Filter docs locally for search query & status
+                // Filter docs locally for search query
                 final filteredDocs = docs.where((doc) {
                   final data = doc.data() as Map<String, dynamic>;
                   final planName =
                       (data['planName'] ?? '').toString().toLowerCase();
                   final price = (data['price'] ?? '').toString();
-                  final status =
-                      (data['status'] ?? '').toString().toLowerCase();
-
-                  // Status filter
-                  if (_selectedStatusFilter != 'All' &&
-                      status != _selectedStatusFilter.toLowerCase()) {
-                    return false;
-                  }
 
                   // Search filter
                   if (_searchQuery.isNotEmpty) {
@@ -342,7 +226,7 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
                   return _buildEmptyState(
                     title: 'No Matching Results',
                     subtitle:
-                        'We couldn\'t find any subscriptions matching your search or active status filter.',
+                        'We couldn\'t find any subscriptions matching your search.',
                     icon: Icons.search_off_rounded,
                   );
                 }
@@ -363,153 +247,6 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
       ),
     ),
   );
-  }
-
-  // ── Modern Metrics Dashboard Banner ────────────
-  Widget _buildStatsSummary(String tenantId, String appId) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .subscriptionsRef(tenantId: tenantId, appId: appId)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) return const SizedBox.shrink();
-
-        final docs = snapshot.data?.docs ?? [];
-        double totalRevenue = 0;
-        int activeCount = 0;
-        int inactiveCount = 0;
-        int expiredCount = 0;
-
-        for (var doc in docs) {
-          final data = doc.data() as Map<String, dynamic>;
-          final status = (data['status'] ?? '').toString().toLowerCase();
-          final price =
-              double.tryParse(data['price']?.toString() ?? '0') ?? 0;
-
-          if (status == 'active') {
-            totalRevenue += price;
-            activeCount++;
-          } else if (status == 'inactive') {
-            inactiveCount++;
-          } else if (status == 'expired') {
-            expiredCount++;
-          }
-        }
-
-        final formatter = NumberFormat.currency(
-          symbol: '₹',
-          decimalDigits: totalRevenue % 1 == 0 ? 0 : 2,
-        );
-
-        return Container(
-          margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.03),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: _buildMetricTile(
-                  icon: Icons.account_balance_wallet_rounded,
-                  label: 'Revenue',
-                  value: formatter.format(totalRevenue),
-                  color: const Color(0xFF10B981),
-                ),
-              ),
-              _verticalDivider(),
-              Expanded(
-                child: _buildMetricTile(
-                  icon: Icons.check_circle_rounded,
-                  label: 'Active',
-                  value: '$activeCount',
-                  color: const Color(0xFF2563EB),
-                ),
-              ),
-              _verticalDivider(),
-              Expanded(
-                child: _buildMetricTile(
-                  icon: Icons.pause_circle_rounded,
-                  label: 'Inactive',
-                  value: '$inactiveCount',
-                  color: const Color(0xFFF59E0B),
-                ),
-              ),
-              _verticalDivider(),
-              Expanded(
-                child: _buildMetricTile(
-                  icon: Icons.timer_off_rounded,
-                  label: 'Expired',
-                  value: '$expiredCount',
-                  color: const Color(0xFFEF4444),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildMetricTile({
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-  }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.1),
-            shape: BoxShape.circle,
-          ),
-          child: Icon(icon, size: 16, color: color),
-        ),
-        const SizedBox(height: 5),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            value,
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 14,
-              color: Color(0xFF0F172A),
-              letterSpacing: -0.2,
-            ),
-          ),
-        ),
-        const SizedBox(height: 1),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: Color(0xFF64748B),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _verticalDivider() {
-    return Container(
-      height: 36,
-      width: 1,
-      margin: const EdgeInsets.symmetric(horizontal: 4),
-      color: const Color(0xFFF1F5F9),
-    );
   }
 
   // ── Customer-friendly Subscription Card ────────

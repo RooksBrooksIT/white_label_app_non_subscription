@@ -1834,11 +1834,16 @@ class _AdminGeoLocationScreenState extends State<AdminGeoLocationScreen> {
       ),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&key=AIzaSyDs7QWcGlXCl_vnX1XcWBuz2iahUrv-Hho',
-          subdomains: const ['0', '1', '2', '3'],
+          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          fallbackUrl:
+              'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
           userAgentPackageName: 'com.rooks.subscription',
+          maxNativeZoom: 19,
           maxZoom: 20,
+          evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
+          errorTileCallback: (tile, error, stackTrace) {
+            debugPrint('Map tile load warning (${tile.coordinates}): $error');
+          },
         ),
         if (_customerLocation != null)
           MarkerLayer(

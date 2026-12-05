@@ -229,8 +229,13 @@ class _admindashboardState extends State<admindashboard> {
                   shownUpdated = true;
                 }
 
-                // Never re-pop already-delivered FCM notifications on initial load,
-                // while backgrounded, or when foreground FCM onMessage handles this device.
+                // When FCM is registered for this Admin device, Cloud Functions + FCM
+                // already deliver the push across foreground, background, and terminated
+                // states — avoid popping a duplicate local notification from Firestore.
+                if (NotificationService.instance.hasRegisteredToken) {
+                  markShown();
+                  continue;
+                }
                 if (firstBatch && fcmProcessed) {
                   markShown();
                   continue;

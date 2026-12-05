@@ -1194,6 +1194,34 @@ const handleTicketStatusUpdate = functions
     });
 
 /**
+ * Atomically claims the right to send a single Admin "new_ticket" push notification
+ * for a given bookingId so Raised_tickets and notifications triggers never double-notify.
+ */
+async function claimAdminNewTicketLock(tenantId, appId, bookingId) {
+    const cleanId = String(bookingId || "").trim();
+    if (!tenantId || !appId || !cleanId) return true;
+    const lockRef = admin.firestore()
+        .collection(tenantId)
+        .doc(appId)
+        .collection("notifications_locks")
+        .doc(`admin_new_ticket_${cleanId}`);
+    try {
+        return await admin.firestore().runTransaction(async (tx) => {
+            const doc = await tx.get(lockRef);
+            if (doc.exists) return false;
+            tx.set(lockRef, {
+                bookingId: cleanId,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            return true;
+        });
+    } catch (err) {
+        console.warn(`[LOCK WARN] claimAdminNewTicketLock failed for ${cleanId}:`, err.message);
+        return true;
+    }
+}
+
+/**
  * 5. Trigger FCM Push Notification whenever an in-app notification document is created in Firestore
  * Handles all notification types dispatched by the app: Ticket Assignment, Visit Scheduling,
  * Helper Assignment, Ticket Cancellation, Reassignment, and System Alerts.
@@ -1261,10 +1289,23 @@ const handleNotificationDocument = functions
                     await sendNotification(tenantId, appId, "customer", customerId, payload);
                 }
             } else if (audience === "admin") {
+                if (type === "new_ticket" && bookingId) {
+                    const claimed = await claimAdminNewTicketLock(tenantId, appId, bookingId);
+                    if (!claimed) {
+                        console.log(`[NOTIF DEDUP] Skipping duplicate admin new_ticket push for #${bookingId}`);
+                        await snap.ref.update({
+                            fcmProcessed: true,
+                            fcmDeduped: true,
+                            fcmProcessedAt: admin.firestore.FieldValue.serverTimestamp()
+                        });
+                        return;
+                    }
+                }
                 console.log(`[NOTIF TRIGGER] Sending FCM push to admins in ${tenantId}/${appId}`);
                 const adminDocs = await getAdminTokenDocs(tenantId, appId);
 
                 if (adminDocs.length > 0) {
+                    payload._excludeTokens = new Set();
                     const promises = adminDocs.map(doc => {
                         return sendNotification(tenantId, appId, "admin", doc.id, payload);
                     });
@@ -1293,6 +1334,14 @@ const handleRaisedTicketCreation = functions
         console.log(`[DEBUG] New raised ticket in ${tenantId}/${appId}: ${bookingId}`);
 
         try {
+            // Allow notification-collection trigger to claim first if client also called sendNotificationToFirestore
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            const claimed = await claimAdminNewTicketLock(tenantId, appId, bookingId);
+            if (!claimed) {
+                console.log(`[NOTIF DEDUP] Admin already notified for raised ticket #${bookingId}; skipping duplicate push.`);
+                return;
+            }
+
             const adminDocs = await getAdminTokenDocs(tenantId, appId);
 
             if (adminDocs.length === 0) {
@@ -1301,6 +1350,7 @@ const handleRaisedTicketCreation = functions
             }
 
             const payload = {
+                _excludeTokens: new Set(),
                 notification: {
                     title: "New Ticket Raised",
                     body: `A new ticket (${bookingId}) has been raised by ${ticketData.customerName || "a customer"}`,
@@ -1308,6 +1358,7 @@ const handleRaisedTicketCreation = functions
                 data: {
                     type: "new_ticket",
                     notificationType: "new_ticket",
+                    eventId: `new_ticket_${String(bookingId || "").trim()}`,
                     bookingId: bookingId || "",
                     ticketId: bookingId || "",
                     tenantId: String(tenantId),

@@ -188,10 +188,24 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     }
     _mainCategory = tc.suggestedMainCategory;
     _subcategory = tc.suggestedSubcategory;
+    if (_catMeta.startDateRequired && _startDate == null) {
+      final now = DateTime.now();
+      _startDate = DateTime(now.year, now.month, now.day);
+    }
     if (_mainCategory != 'software_renewal') {
       _referenceIdController.text = tc.ticketId.trim();
     }
     _itemNameController.text = tc.suggestedItemName;
+    if (_mainCategory == 'amc_renewal') {
+      if (_equipmentCoveredController.text.trim().isEmpty &&
+          tc.suggestedItemName.trim().isNotEmpty) {
+        _equipmentCoveredController.text = tc.suggestedItemName.trim();
+      }
+      if (_contractNoController.text.trim().isEmpty &&
+          tc.customerId.trim().isNotEmpty) {
+        _contractNoController.text = tc.customerId.trim();
+      }
+    }
     if (tc.suggestedBrandModel.isNotEmpty) {
       _brandModelController.text = tc.suggestedBrandModel;
     }
@@ -292,11 +306,36 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     _brandModelController.text = (d['brandModel'] ?? '').toString();
     _serialNoController.text = (d['serialNumber'] ?? '').toString();
 
-    if (d['frequency'] != null) _frequency = d['frequency'].toString();
-    if (d['coverageType'] != null) _coverageType = d['coverageType'].toString();
-    if (d['contractStatus'] != null) _contractStatus = d['contractStatus'].toString();
-    if (d['serviceStatus'] != null) _serviceStatus = d['serviceStatus'].toString();
-    if (d['maintenanceType'] != null) _maintenanceType = d['maintenanceType'].toString();
+    String pickAllowed(dynamic raw, List<String> allowed, String fallback) {
+      final v = raw?.toString().trim() ?? '';
+      return allowed.contains(v) ? v : fallback;
+    }
+
+    _frequency = pickAllowed(
+      d['frequency'],
+      const ['Monthly', 'Quarterly', 'Half-yearly', 'Yearly', 'Custom'],
+      _frequency,
+    );
+    _coverageType = pickAllowed(
+      d['coverageType'],
+      const ['Comprehensive', 'Non-comprehensive', 'Preventive-only', 'Custom'],
+      _coverageType,
+    );
+    _contractStatus = pickAllowed(
+      d['contractStatus'],
+      const ['Active', 'Expired', 'Cancelled'],
+      _contractStatus,
+    );
+    _serviceStatus = pickAllowed(
+      d['serviceStatus'],
+      const ['Active', 'Paused', 'Expired', 'Cancelled'],
+      _serviceStatus,
+    );
+    _maintenanceType = pickAllowed(
+      d['maintenanceType'],
+      const ['Preventive', 'Calibration', 'Inspection', 'Filter / Part Replacement', 'Annual Servicing'],
+      _maintenanceType,
+    );
     _licenseStartDate = parseReminderTimestamp(d['licenseStartDate']);
     _lastMaintenanceDate = parseReminderTimestamp(d['lastMaintenanceDate']);
   }
@@ -353,34 +392,56 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
       if (widget.ticketContext != null && widget.existingReminder == null) {
         if (_selectedCustomer != null) {
           final targetId = _selectedCustomer!.id.toLowerCase();
-          final targetPhone = _selectedCustomer!.phone.replaceAll(
+          final targetPhoneRaw = _selectedCustomer!.phone.replaceAll(
             RegExp(r'\D'),
             '',
           );
-          for (final c in loadedCustomers) {
+          final targetPhoneLast10 = targetPhoneRaw.length >= 10
+              ? targetPhoneRaw.substring(targetPhoneRaw.length - 10)
+              : targetPhoneRaw;
+          final preferredType = widget.ticketContext!.normalizedCustomerType;
+
+          bool matchesCustomer(ReminderCustomerOption c) {
             final phoneDigits = c.phone.replaceAll(RegExp(r'\D'), '');
-            final idMatch = targetId.isNotEmpty && c.id.toLowerCase() == targetId;
+            final phoneLast10 = phoneDigits.length >= 10
+                ? phoneDigits.substring(phoneDigits.length - 10)
+                : phoneDigits;
+            final idMatch =
+                targetId.isNotEmpty && c.id.toLowerCase() == targetId;
             final phoneMatch =
-                targetPhone.length >= 7 && phoneDigits == targetPhone;
-            if (idMatch || phoneMatch) {
-              _selectedCustomer = c;
-              _customerType = c.customerType;
-              _autoSuggestTitle();
+                targetPhoneLast10.length >= 7 &&
+                phoneLast10 == targetPhoneLast10;
+            return idMatch || phoneMatch;
+          }
+
+          ReminderCustomerOption? matched;
+          for (final c in loadedCustomers) {
+            if (c.customerType == preferredType && matchesCustomer(c)) {
+              matched = c;
               break;
             }
           }
+          matched ??= loadedCustomers.cast<ReminderCustomerOption?>().firstWhere(
+            (c) => c != null && matchesCustomer(c),
+            orElse: () => null,
+          );
+          if (matched != null) {
+            _selectedCustomer = matched;
+            _customerType = matched.customerType;
+            _autoSuggestTitle();
+          }
         }
-        if (_assignedStaff != null) {
-          final staffId = _assignedStaff!.id.toLowerCase();
-          final staffName = _assignedStaff!.name.toLowerCase();
-          for (final s in loadedStaff) {
-            final idMatch = staffId.isNotEmpty && s.id.toLowerCase() == staffId;
-            final nameMatch =
-                staffName.isNotEmpty && s.name.toLowerCase() == staffName;
-            if (idMatch || nameMatch) {
-              _assignedStaff = s;
-              break;
-            }
+      }
+      if (_assignedStaff != null) {
+        final staffId = _assignedStaff!.id.toLowerCase();
+        final staffName = _assignedStaff!.name.toLowerCase();
+        for (final s in loadedStaff) {
+          final idMatch = staffId.isNotEmpty && s.id.toLowerCase() == staffId;
+          final nameMatch =
+              staffName.isNotEmpty && s.name.toLowerCase() == staffName;
+          if (idMatch || nameMatch) {
+            _assignedStaff = s;
+            break;
           }
         }
       }

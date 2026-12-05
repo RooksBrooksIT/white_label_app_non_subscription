@@ -283,6 +283,8 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                         'Customer',
                         '${reminder.customerName} (${reminder.isAmcCustomer ? 'AMC' : 'Normal'})',
                       ),
+                      if (reminder.customerId.isNotEmpty)
+                        _DetailLine('Customer ID', reminder.customerId),
                       if (reminder.customerPhone.isNotEmpty)
                         _DetailLine('Customer Phone', reminder.customerPhone),
                       if (reminder.customerEmail.isNotEmpty)
@@ -309,7 +311,9 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                         [
                           if (reminder.inAppChannel) 'In-App & Push',
                           if (reminder.emailChannel)
-                            'Email (${reminder.organizationEmail})',
+                            reminder.organizationEmail.isNotEmpty
+                                ? 'Email (${reminder.organizationEmail})'
+                                : 'Organization Email',
                         ].join(' • '),
                       ),
                     ],
@@ -458,17 +462,26 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                 ],
 
                 // Category-Specific Details
-                if (reminder.categoryDetails.isNotEmpty) ...[
+                if (reminder.categoryDetails.entries.any(
+                  (e) => e.value != null && e.value.toString().trim().isNotEmpty,
+                )) ...[
                   const SizedBox(height: 16),
                   _BoxCard(
                     title: '${reminder.mainCategoryLabel} Details',
                     child: Column(
-                      children: reminder.categoryDetails.entries.map((e) {
-                        return _DetailLine(
-                          _formatDetailKey(e.key),
-                          _formatDetailVal(e.value),
-                        );
-                      }).toList(),
+                      children: reminder.categoryDetails.entries
+                          .where(
+                            (e) =>
+                                e.value != null &&
+                                e.value.toString().trim().isNotEmpty,
+                          )
+                          .map((e) {
+                            return _DetailLine(
+                              _formatDetailKey(e.key),
+                              _formatDetailVal(e.value),
+                            );
+                          })
+                          .toList(),
                     ),
                   ),
                 ],
@@ -604,6 +617,8 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                                     if (s.sentAt != null)
                                       '${s.status == 'failed' ? 'Attempted' : 'Sent'}: ${DateFormat('dd MMM yyyy • hh:mm a').format(s.sentAt!)}',
                                     'In-App: ${s.inAppDelivered ? 'Yes' : 'No'}',
+                                    if (s.pushDelivered || s.sentAt != null)
+                                      'Push: ${s.pushDelivered ? 'Yes' : 'No'}',
                                     'Email: ${s.emailDelivered ? 'Yes' : 'No'}',
                                   ].join(' | '),
                                   style: const TextStyle(

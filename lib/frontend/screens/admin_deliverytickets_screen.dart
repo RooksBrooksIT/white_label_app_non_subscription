@@ -545,19 +545,25 @@ class _AdminDeliveryTicketsState extends State<AdminDeliveryTickets> {
             final data = filteredDocs[index].data() as Map<String, dynamic>?;
             if (data == null) return const SizedBox.shrink();
 
+            final docId = filteredDocs[index].id;
             final customer = customer_var.Customer(
-              bookingId: _getField(data, ['bookingId']),
+              bookingId: _getField(data, ['bookingId', 'ticketId'], docId),
               customerName: _getField(data, ['customerName', 'CustomerName']),
               deviceType: _getField(data, ['deviceType', 'description']),
               deviceBrand: _getField(data, ['deviceBrand']),
               deviceCondition: _getField(data, ['deviceCondition']),
-              message: _getField(data, ['message', 'Message']),
+              message: _getField(data, ['issueDescription', 'message', 'Message']),
               timestamp: _parseTimestamp(data['timestamp']),
               address: _getField(data, ['address', 'Address']),
               mobileNumber: _getField(data, ['mobileNumber', 'MobileNumber']),
               jobType: _getField(data, ['jobType', 'JobType']),
               amount: _getField(data, ['amount']),
-              customerid: _getField(data, ['customerid', 'id', 'Id']),
+              customerid: _getField(data, ['customerid', 'id', 'Id', 'customerId']),
+              customerType: _getField(data, [
+                'customerType',
+                'customer_type',
+                'CustomerType',
+              ]),
               customerFileUrl: _getField(data, ['customerFileUrl']),
               fileName: _getField(data, ['fileName']),
             );

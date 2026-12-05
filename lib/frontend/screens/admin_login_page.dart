@@ -4,6 +4,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_dashboard.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_signup_page.dart';
 import 'package:subscription_rooks_app/backend/screens/admin_login_page.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
+import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/forgot_password_page.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
@@ -61,6 +62,9 @@ class _AdminLoginState extends State<AdminLogin> {
         MaterialPageRoute(builder: (context) => const admindashboard()),
         (route) => false,
       );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        NotificationService.instance.markNavigationReadyAndConsumePending();
+      });
     } else {
       _showSnackBar(result['message']);
     }

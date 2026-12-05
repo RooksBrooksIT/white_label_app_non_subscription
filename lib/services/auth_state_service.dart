@@ -791,52 +791,59 @@ class AuthStateService extends ChangeNotifier {
       debugPrint('AuthStateService: Error signing out Firebase Auth: $e');
     }
 
+    await clearLocalSession();
+  }
+
+  /// Clears all persisted and in-memory session state locally without waiting
+  /// for remote network requests.
+  Future<void> clearLocalSession() async {
     final prefs = await SharedPreferences.getInstance();
 
-    // Clear standardized session flags
-    await prefs.remove(kIsLoggedIn);
-    await prefs.remove(kUserRole);
-    await prefs.remove(_kUserRole);
-    await prefs.remove('last_role');
+    final keysToRemove = <String>[
+      kIsLoggedIn,
+      kUserRole,
+      _kUserRole,
+      'last_role',
+      kAdminIsLoggedIn,
+      kAdminEmail,
+      kAdminOrgCollection,
+      kEngineerName,
+      kEngineerEmail,
+      'engineerName',
+      'engineerEmail',
+      'engineerUserId',
+      kCustomerEmail,
+      _kIsRegistered,
+      kTenantId,
+      kDatabaseName,
+      kAppName,
+      'primaryColor',
+      'secondaryColor',
+      'backgroundColor',
+      'isDarkMode',
+      'fontFamily',
+      'logoUrl',
+      _kBrandingCompleted,
+    ];
 
-    // Clear Admin session
-    await prefs.remove(kAdminIsLoggedIn);
-    await prefs.remove(kAdminEmail);
-    await prefs.remove(kAdminOrgCollection);
-
-    // Clear Engineer session
-    await prefs.remove(kEngineerName);
-    await prefs.remove(kEngineerEmail);
-
-    // Clear Customer session
-    await prefs.remove(kCustomerEmail);
-
-    // Clear unified / app flags
-    await prefs.remove(_kIsRegistered);
-    await prefs.remove(kTenantId);
-    await prefs.remove(kDatabaseName);
-    await prefs.remove(kAppName);
-    await prefs.remove('primaryColor');
-    await prefs.remove('secondaryColor');
-    await prefs.remove('backgroundColor');
-    await prefs.remove('isDarkMode');
-    await prefs.remove('fontFamily');
-    await prefs.remove('logoUrl');
-    await prefs.remove(_kBrandingCompleted);
-
-    // Clear any tenant-specific branding completion flags
-    final keys = prefs.getKeys();
-    for (final key in keys) {
+    for (final key in prefs.getKeys()) {
       if (key.startsWith('${_kBrandingCompleted}_')) {
-        await prefs.remove(key);
+        keysToRemove.add(key);
       }
     }
+
+    await Future.wait(keysToRemove.map(prefs.remove));
 
     // Clear pending recovery payment state
     await PaymentRecoveryService.instance.clearPendingPayment();
 
     // Stop subscription listener on logout
     SubscriptionExpiryService.instance.stopListening();
+
+    // Clear any pending notification deep-link state
+    NotificationService.instance.clearPendingNotification(
+      resetNavigationReady: true,
+    );
 
     // Reset ThemeService in-memory state
     ThemeService.instance.resetToDefault();

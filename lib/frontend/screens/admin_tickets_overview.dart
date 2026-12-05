@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
-import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 import 'package:intl/intl.dart';
 import 'dart:math';
@@ -478,51 +477,49 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
-      body: SafeArea(
-        child: ResponsiveWrapper(
-          maxWidth: 960,
-          child: Column(
-            children: [
-              // Clean white top header + search/filters + ticket-type tabs
-              Container(
-                color: Colors.white,
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      body: Column(
+        children: [
+          // Full-width white top header + search/filters + ticket-type tabs
+          Container(
+            width: double.infinity,
+            color: Colors.white,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: InkWell(
-                        onTap: () => Navigator.pop(context),
-                        borderRadius: BorderRadius.circular(10),
-                        child: const Padding(
-                          padding: EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.arrow_back_ios_new_rounded,
-                            size: 18,
-                            color: Color(0xFF0F172A),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
+                        InkWell(
+                          onTap: () => Navigator.pop(context),
+                          borderRadius: BorderRadius.circular(10),
+                          child: const Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.arrow_back_ios_new_rounded,
+                              size: 18,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
                         const Expanded(
                           child: Text(
                             'All Tickets',
                             style: TextStyle(
                               color: Color(0xFF0F172A),
                               fontWeight: FontWeight.w800,
-                              fontSize: 24,
+                              fontSize: 22,
                               letterSpacing: -0.5,
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         ElevatedButton.icon(
                           onPressed: () {
                             Navigator.push(
@@ -561,31 +558,35 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                               borderRadius: BorderRadius.circular(10),
                             ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
+                              horizontal: 12,
+                              vertical: 9,
                             ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     _buildSearchBar(screenWidth, getProportionalSize),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     _buildTicketTypeSegmentedControl(),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: Color(0xFFE2E8F0)),
-              Expanded(
-                child: _buildCustomerStreamBuilder(
-                  screenWidth,
-                  screenHeight,
-                  getProportionalSize,
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+          const Divider(height: 1, color: Color(0xFFE2E8F0)),
+          Expanded(
+            child: SafeArea(
+              top: false,
+              child: _buildCustomerStreamBuilder(
+                screenWidth,
+                screenHeight,
+                getProportionalSize,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1166,7 +1167,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
         return ListView(
           controller: _listScrollController,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
           physics: const BouncingScrollPhysics(),
           children: [
             _buildSectionHeader(

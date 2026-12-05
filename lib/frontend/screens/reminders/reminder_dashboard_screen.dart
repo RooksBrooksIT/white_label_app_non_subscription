@@ -6,7 +6,6 @@ import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_detai
 import 'package:subscription_rooks_app/models/reminder_model.dart';
 import 'package:subscription_rooks_app/services/reminder_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
-import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 
 enum _ReminderSortOption {
@@ -63,19 +62,16 @@ bool matchesReminderDashboardTab(
   final refNow = now ?? DateTime.now();
   final parsedRaw = ReminderStatusExt.fromWire(r.rawStatus);
 
-  if (tab == ReminderDashboardTab.completed) {
-    return parsedRaw == ReminderStatus.completed;
-  }
-
-  if (parsedRaw.isTerminal) {
-    return false;
-  }
-
   final dueNotExpired = !refNow.isAfter(endOfLocalCalendarDay(r.dueDate));
   final hasFuturePendingAlert = r.reminderSchedules.any(
     (s) => s.status == 'pending' && !s.scheduledAt.isBefore(refNow),
   );
-  return dueNotExpired || hasFuturePendingAlert;
+  final isUpcoming = !parsedRaw.isTerminal && (dueNotExpired || hasFuturePendingAlert);
+
+  if (tab == ReminderDashboardTab.completed) {
+    return !isUpcoming;
+  }
+  return isUpcoming;
 }
 
 class ReminderDashboardScreen extends StatelessWidget {
@@ -312,18 +308,20 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0.5,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: true,
         leading: Padding(
           padding: const EdgeInsets.all(8),
           child: CircleAvatar(
-            backgroundColor: const Color(0xFFF1F5F9),
+            backgroundColor: Colors.white,
             child: IconButton(
+              padding: EdgeInsets.zero,
               icon: const Icon(
                 Icons.arrow_back_rounded,
                 color: Color(0xFF0F172A),
-                size: 18,
+                size: 19,
               ),
               onPressed: () => Navigator.pop(context),
             ),
@@ -348,8 +346,8 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
         ),
       ),
-      body: ResponsiveWrapper(
-        maxWidth: 1160,
+      body: SafeArea(
+        top: false,
         child: StreamBuilder<List<ReminderRecord>>(
           stream: ReminderService.instance.streamReminders(
             tenantId: widget.tenantId,
@@ -368,6 +366,25 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
               }
             }
 
+            final now = DateTime.now();
+            final upcomingCount = all
+                .where(
+                  (r) => matchesReminderDashboardTab(
+                    r,
+                    ReminderDashboardTab.upcoming,
+                    now: now,
+                  ),
+                )
+                .length;
+            final completedCount = all
+                .where(
+                  (r) => matchesReminderDashboardTab(
+                    r,
+                    ReminderDashboardTab.completed,
+                    now: now,
+                  ),
+                )
+                .length;
             final filtered = _applyFiltersAndSort(all);
             final pagination = computeReminderPagination(
               totalCount: filtered.length,
@@ -396,7 +413,7 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
               slivers: [
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -404,14 +421,14 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
+                            horizontal: 14,
+                            vertical: 10,
                           ),
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               colors: [primaryColor, secondaryColor],
                             ),
-                            borderRadius: BorderRadius.circular(18),
+                            borderRadius: BorderRadius.circular(14),
                           ),
                           child: Row(
                             children: [
@@ -435,6 +452,7 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
@@ -456,11 +474,15 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                             ],
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
 
                         // Dedicated Upcoming & Completed Status Tabs
-                        _buildStatusTabs(primaryColor),
-                        const SizedBox(height: 12),
+                        _buildStatusTabs(
+                          primaryColor,
+                          upcomingCount: upcomingCount,
+                          completedCount: completedCount,
+                        ),
+                        const SizedBox(height: 10),
 
                         // Search, Sort & Filter Toggle Row
                         _buildSearchAndFilterPanel(
@@ -485,7 +507,10 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                     hasScrollBody: false,
                     child: Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(32),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 16,
+                        ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -538,7 +563,7 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
+                        horizontal: 12,
                         vertical: 4,
                       ),
                       child: Row(
@@ -597,7 +622,7 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                   ),
 
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                     sliver: SliverList.builder(
                       itemCount: pageItems.length,
                       itemBuilder: (ctx, i) {
@@ -649,7 +674,11 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
     );
   }
 
-  Widget _buildStatusTabs(Color primaryColor) {
+  Widget _buildStatusTabs(
+    Color primaryColor, {
+    required int upcomingCount,
+    required int completedCount,
+  }) {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
@@ -687,15 +716,15 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
           fontSize: 13.5,
           fontWeight: FontWeight.w600,
         ),
-        tabs: const [
+        tabs: [
           Tab(
             height: 40,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.schedule_rounded, size: 17),
-                SizedBox(width: 6),
-                Text('Upcoming'),
+                const Icon(Icons.schedule_rounded, size: 17),
+                const SizedBox(width: 6),
+                Text('Upcoming ($upcomingCount)'),
               ],
             ),
           ),
@@ -704,9 +733,9 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.check_circle_outline_rounded, size: 17),
-                SizedBox(width: 6),
-                Text('Completed'),
+                const Icon(Icons.check_circle_outline_rounded, size: 17),
+                const SizedBox(width: 6),
+                Text('Completed ($completedCount)'),
               ],
             ),
           ),

@@ -163,7 +163,6 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
         'Barcode & QR Scanner Asset Tracking',
         'Unlimited Report & Data Exports',
         'Includes complete Reminders functionality for product renewals, work reminders, scheduled alerts, and notifications',
-        '24/7 Dedicated Priority Support',
       ],
       'geoLocation': true,
       'attendance': true,
@@ -374,11 +373,16 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
           for (var doc in querySnapshot.docs) {
             final map = doc.data();
             final transactionUserId =
-                map['userId']?.toString() ?? map['uidOrMobile']?.toString() ?? '';
+                map['userId']?.toString() ??
+                map['uidOrMobile']?.toString() ??
+                '';
             final currentUserId =
-                user?.uid ?? widget.pendingUserData?['userId']?.toString() ?? '';
+                user?.uid ??
+                widget.pendingUserData?['userId']?.toString() ??
+                '';
 
-            if (transactionUserId != currentUserId && currentUserId.isNotEmpty) continue;
+            if (transactionUserId != currentUserId && currentUserId.isNotEmpty)
+              continue;
 
             final status = (map['status'] ?? '').toString().toUpperCase();
             if (status == 'SUCCESS' || status == 'UAT_SIMULATED') {
@@ -420,13 +424,17 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
             nextBilling = DateTime.tryParse(exp);
           }
           if (nextBilling == null && activeData['nextBillingAt'] != null) {
-            nextBilling = DateTime.tryParse(activeData['nextBillingAt'].toString());
+            nextBilling = DateTime.tryParse(
+              activeData['nextBillingAt'].toString(),
+            );
           }
           if (nextBilling == null) {
             final timestamp = activeData['timestamp'] as Timestamp?;
-            final startedAt = timestamp?.toDate() ??
+            final startedAt =
+                timestamp?.toDate() ??
                 (activeData['startedAt'] != null
-                    ? DateTime.tryParse(activeData['startedAt'].toString()) ?? DateTime.now()
+                    ? DateTime.tryParse(activeData['startedAt'].toString()) ??
+                          DateTime.now()
                     : DateTime.now());
             if (_fetchedPlanName?.toLowerCase().contains('trial') ?? false) {
               nextBilling = startedAt.add(const Duration(days: 7));
@@ -509,7 +517,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
               : (_billingDuration == BillingDuration.freeTrial
                     ? '7 Days'
                     : 'Monthly'));
-    return _fetchedBillingCycle!.toLowerCase().contains(selectedCycle.toLowerCase());
+    return _fetchedBillingCycle!.toLowerCase().contains(
+      selectedCycle.toLowerCase(),
+    );
   }
 
   // ── Enterprise Contact Actions ─────────────────────────────────────────────
@@ -924,8 +934,8 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
 
     if (isYearly) {
       final baseYearly = (selectedPlan['yearlyPrice'] as num?)?.toInt() ?? 0;
-      final baseOriginal =
-          (selectedPlan['yearlyOriginalPrice'] as num?)?.toInt();
+      final baseOriginal = (selectedPlan['yearlyOriginalPrice'] as num?)
+          ?.toInt();
       price = isPlatinum ? baseYearly * selectedYears : baseYearly;
       originalPrice = baseOriginal != null
           ? (isPlatinum ? baseOriginal * selectedYears : baseOriginal)
@@ -2080,8 +2090,8 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
   void _showPlatinumDurationModal(Map<String, dynamic> selectedPlan) {
     final int annualPrice =
         (selectedPlan['yearlyPrice'] as num?)?.toInt() ?? 2990;
-    final int? annualOriginal =
-        (selectedPlan['yearlyOriginalPrice'] as num?)?.toInt();
+    final int? annualOriginal = (selectedPlan['yearlyOriginalPrice'] as num?)
+        ?.toInt();
     int selectedDuration = 1; // Default selection: 1 Year
 
     const brandBlue = Color(0xFF1A237E);
@@ -2100,8 +2110,8 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                 : null;
             final int totalSavings =
                 (totalOriginal != null && totalOriginal > totalPayable)
-                    ? totalOriginal - totalPayable
-                    : 0;
+                ? totalOriginal - totalPayable
+                : 0;
 
             final isDesktop = MediaQuery.of(context).size.width > 768;
 
@@ -2198,7 +2208,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                             subtitle: 'Annual subscription',
                             totalAmount: annualPrice * 1,
                             monthlyEquivalent: monthlyEq,
-                            savings: annualOriginal != null && annualOriginal > annualPrice
+                            savings:
+                                annualOriginal != null &&
+                                    annualOriginal > annualPrice
                                 ? (annualOriginal - annualPrice) * 1
                                 : null,
                             isSelected: selectedDuration == 1,
@@ -2217,7 +2229,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                             totalAmount: annualPrice * 2,
                             monthlyEquivalent: monthlyEq,
                             badge: 'Popular',
-                            savings: annualOriginal != null && annualOriginal > annualPrice
+                            savings:
+                                annualOriginal != null &&
+                                    annualOriginal > annualPrice
                                 ? (annualOriginal - annualPrice) * 2
                                 : null,
                             isSelected: selectedDuration == 2,
@@ -2236,7 +2250,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                             totalAmount: annualPrice * 3,
                             monthlyEquivalent: monthlyEq,
                             badge: 'Best Value',
-                            savings: annualOriginal != null && annualOriginal > annualPrice
+                            savings:
+                                annualOriginal != null &&
+                                    annualOriginal > annualPrice
                                 ? (annualOriginal - annualPrice) * 3
                                 : null,
                             isSelected: selectedDuration == 3,
@@ -2258,7 +2274,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                             decoration: BoxDecoration(
                               color: const Color(0xFFF8FAFC),
                               borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                              border: Border.all(
+                                color: const Color(0xFFE2E8F0),
+                              ),
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2321,8 +2339,12 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                                 child: OutlinedButton(
                                   onPressed: () => Navigator.pop(modalContext),
                                   style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 13),
-                                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 13,
+                                    ),
+                                    side: const BorderSide(
+                                      color: Color(0xFFCBD5E1),
+                                    ),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(12),
                                     ),
@@ -2351,7 +2373,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: brandBlue,
                                     foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(vertical: 13),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 13,
+                                    ),
                                     elevation: 2,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(12),
@@ -2445,7 +2469,9 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                           style: TextStyle(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w800,
-                            color: isSelected ? brandBlue : const Color(0xFF0F172A),
+                            color: isSelected
+                                ? brandBlue
+                                : const Color(0xFF0F172A),
                           ),
                         ),
                         if (badge != null) ...[
@@ -2621,453 +2647,453 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
             ),
           ],
         ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Popular / Ribbon Header
-              if (isPopular)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 5),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: const Text(
-                    '★  RECOMMENDED & BEST VALUE  ★',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.6,
-                    ),
-                  ),
-                )
-              else if (isEnterprise)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 5),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [Color(0xFF0284C7), Color(0xFF0369A1)],
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: const Text(
-                    'TAILORED FOR SCALE & LARGE TEAMS',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.6,
-                    ),
-                  ),
-                ),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Plan Name & Badge
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          plan['name']?.toString() ?? '',
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w900,
-                            color: Color(0xFF0F172A),
-                            letterSpacing: -0.4,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isEnterprise
-                                ? const Color(0xFFEFF6FF)
-                                : (isPopular
-                                      ? const Color(0xFFFEF3C7)
-                                      : const Color(0xFFF1F5F9)),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: isEnterprise
-                                  ? const Color(0xFFBFDBFE)
-                                  : (isPopular
-                                        ? const Color(0xFFFCD34D)
-                                        : const Color(0xFFE2E8F0)),
-                            ),
-                          ),
-                          child: Text(
-                            plan['badge']?.toString() ?? '',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: isEnterprise
-                                  ? const Color(0xFF0284C7)
-                                  : (isPopular
-                                        ? const Color(0xFFB45309)
-                                        : const Color(0xFF475569)),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      plan['tagline']?.toString() ?? '',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF64748B),
-                        height: 1.25,
-                        fontWeight: FontWeight.w500,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Popular / Ribbon Header
+                if (isPopular)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
                       ),
                     ),
-
-                    const SizedBox(height: 10),
-                    const Divider(color: Color(0xFFE2E8F0), height: 1),
-                    const SizedBox(height: 10),
-
-                    // Pricing Display
-                    if (isEnterprise) ...[
-                      const Text(
-                        'Contact Us',
-                        style: TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
-                          letterSpacing: -0.5,
-                        ),
+                    alignment: Alignment.center,
+                    child: const Text(
+                      '★  RECOMMENDED & BEST VALUE  ★',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
                       ),
-                      const SizedBox(height: 2),
-                      const Text(
-                        'Custom quotation based on your organization\'s size',
-                        style: TextStyle(
-                          fontSize: 12,
+                    ),
+                  )
+                else if (isEnterprise)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF0284C7), Color(0xFF0369A1)],
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Text(
+                      'TAILORED FOR SCALE & LARGE TEAMS',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Plan Name & Badge
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            plan['name']?.toString() ?? '',
+                            style: const TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF0F172A),
+                              letterSpacing: -0.4,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isEnterprise
+                                  ? const Color(0xFFEFF6FF)
+                                  : (isPopular
+                                        ? const Color(0xFFFEF3C7)
+                                        : const Color(0xFFF1F5F9)),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: isEnterprise
+                                    ? const Color(0xFFBFDBFE)
+                                    : (isPopular
+                                          ? const Color(0xFFFCD34D)
+                                          : const Color(0xFFE2E8F0)),
+                              ),
+                            ),
+                            child: Text(
+                              plan['badge']?.toString() ?? '',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: isEnterprise
+                                    ? const Color(0xFF0284C7)
+                                    : (isPopular
+                                          ? const Color(0xFFB45309)
+                                          : const Color(0xFF475569)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        plan['tagline']?.toString() ?? '',
+                        style: const TextStyle(
+                          fontSize: 12.5,
                           color: Color(0xFF64748B),
+                          height: 1.25,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
-                    ] else ...[
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          Text(
-                            '₹$displayPerMonth',
-                            style: TextStyle(
-                              fontSize: 34,
-                              fontWeight: FontWeight.w900,
-                              color: isPopular
-                                  ? const Color(0xFFD97706)
-                                  : const Color(0xFF0F172A),
-                              letterSpacing: -0.8,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '/month',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: isEnterprise
-                                  ? const Color(0xFF94A3B8)
-                                  : const Color(0xFF64748B),
-                            ),
-                          ),
-                          const Spacer(),
-                          if (monthlyOriginal > 0)
-                            Text(
-                              '₹$monthlyOriginal/mo',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                decoration: TextDecoration.lineThrough,
-                                color: Color(0xFF94A3B8),
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        billingCycleText,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isPopular
-                              ? const Color(0xFFB45309)
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
 
-                    const SizedBox(height: 12),
+                      const SizedBox(height: 10),
+                      const Divider(color: Color(0xFFE2E8F0), height: 1),
+                      const SizedBox(height: 10),
 
-                    // Quota Mini Grid (Customers, Engineers, Storage)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: const Color(0xFFE2E8F0),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _buildQuotaPill(
-                            Icons.people_alt_rounded,
-                            'Customers',
-                            maxCustomers,
-                            isEnterprise,
-                          ),
-                          Container(
-                            width: 1,
-                            height: 24,
-                            color: const Color(0xFFE2E8F0),
-                          ),
-                          _buildQuotaPill(
-                            Icons.engineering_rounded,
-                            'Engineers',
-                            maxEngineers,
-                            isEnterprise,
-                          ),
-                          Container(
-                            width: 1,
-                            height: 24,
-                            color: const Color(0xFFE2E8F0),
-                          ),
-                          _buildQuotaPill(
-                            Icons.cloud_done_rounded,
-                            'Storage',
-                            maxStorage,
-                            isEnterprise,
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 14),
-
-                    // CTA Button
-                    SizedBox(
-                      width: double.infinity,
-                      height: 44,
-                      child: ElevatedButton(
-                        onPressed: isCurrent
-                            ? null
-                            : () => _handlePlanAction(plan),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: isCurrent
-                              ? const Color(0xFFE2E8F0)
-                              : (isEnterprise
-                                    ? const Color(0xFF0284C7)
-                                    : (isPopular
-                                          ? const Color(0xFFD97706)
-                                          : const Color(0xFF0F172A))),
-                          foregroundColor: isCurrent
-                              ? const Color(0xFF94A3B8)
-                              : Colors.white,
-                          elevation: isCurrent ? 0 : 2,
-                          shadowColor: isPopular
-                              ? const Color(0xFFD97706).withValues(alpha: 0.3)
-                              : (isEnterprise
-                                    ? const Color(0xFF0284C7).withValues(alpha: 0.3)
-                                    : Colors.black.withValues(alpha: 0.15)),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                      // Pricing Display
+                      if (isEnterprise) ...[
+                        const Text(
+                          'Contact Us',
+                          style: TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF0F172A),
+                            letterSpacing: -0.5,
                           ),
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Custom quotation based on your organization\'s size',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ] else ...[
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
                           children: [
-                            if (isCurrent)
-                              const Icon(Icons.check_circle_rounded, size: 16)
-                            else if (isEnterprise)
-                              const Icon(Icons.headset_mic_rounded, size: 16)
-                            else
-                              const Icon(Icons.flash_on_rounded, size: 16),
-                            const SizedBox(width: 6),
                             Text(
-                              isCurrent
-                                  ? 'Current Active Plan'
-                                  : (isEnterprise
-                                        ? 'Contact Us'
-                                        : 'Subscribe to ${plan['name']}'),
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.2,
+                              '₹$displayPerMonth',
+                              style: TextStyle(
+                                fontSize: 34,
+                                fontWeight: FontWeight.w900,
+                                color: isPopular
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF0F172A),
+                                letterSpacing: -0.8,
                               ),
                             ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '/month',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: isEnterprise
+                                    ? const Color(0xFF94A3B8)
+                                    : const Color(0xFF64748B),
+                              ),
+                            ),
+                            const Spacer(),
+                            if (monthlyOriginal > 0)
+                              Text(
+                                '₹$monthlyOriginal/mo',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  decoration: TextDecoration.lineThrough,
+                                  color: Color(0xFF94A3B8),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
                           ],
                         ),
-                      ),
-                    ),
+                        const SizedBox(height: 2),
+                        Text(
+                          billingCycleText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isPopular
+                                ? const Color(0xFFB45309)
+                                : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
 
-                    // Enterprise Quick Contact Bar (Phone & Email)
-                    if (isEnterprise) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
+
+                      // Quota Mini Grid (Customers, Engineers, Storage)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
-                          vertical: 7,
+                          vertical: 8,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF0F7FF),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            GestureDetector(
-                              onTap: _makePhoneCall,
-                              child: const Row(
-                                children: [
-                                  Icon(
-                                    Icons.phone,
-                                    size: 13,
-                                    color: Color(0xFF0284C7),
-                                  ),
-                                  SizedBox(width: 4),
-                                  Text(
-                                    _businessPhone,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF0284C7),
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            _buildQuotaPill(
+                              Icons.people_alt_rounded,
+                              'Customers',
+                              maxCustomers,
+                              isEnterprise,
                             ),
                             Container(
                               width: 1,
-                              height: 12,
-                              color: const Color(0xFFCBD5E1),
+                              height: 24,
+                              color: const Color(0xFFE2E8F0),
                             ),
-                            GestureDetector(
-                              onTap: _sendEmail,
-                              child: const Row(
-                                children: [
-                                  Icon(
-                                    Icons.email,
-                                    size: 13,
-                                    color: Color(0xFF0284C7),
-                                  ),
-                                  SizedBox(width: 4),
-                                  Text(
-                                    'Email Us',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Color(0xFF0284C7),
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            _buildQuotaPill(
+                              Icons.engineering_rounded,
+                              'Engineers',
+                              maxEngineers,
+                              isEnterprise,
+                            ),
+                            Container(
+                              width: 1,
+                              height: 24,
+                              color: const Color(0xFFE2E8F0),
+                            ),
+                            _buildQuotaPill(
+                              Icons.cloud_done_rounded,
+                              'Storage',
+                              maxStorage,
+                              isEnterprise,
                             ),
                           ],
                         ),
                       ),
-                    ],
 
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 14),
 
-                    // Features Checklist (Increased font size & high readability)
-                    const Text(
-                      'What\'s Included:',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-
-                    ...List.generate(planFeatures.length, (i) {
-                      final feature = planFeatures[i].toString();
-                      final isNotIncluded = feature.toLowerCase().contains(
-                        'not included',
-                      );
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 7),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              margin: const EdgeInsets.only(top: 2),
-                              padding: const EdgeInsets.all(2),
-                              decoration: BoxDecoration(
-                                color: isNotIncluded
-                                    ? const Color(0xFFFEE2E2)
-                                    : (isEnterprise
-                                          ? const Color(0xFFEFF6FF)
-                                          : (isPopular
-                                                ? const Color(0xFFFEF3C7)
-                                                : const Color(0xFFF1F5F9))),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                isNotIncluded
-                                    ? Icons.close_rounded
-                                    : Icons.check_rounded,
-                                size: 13,
-                                color: isNotIncluded
-                                    ? const Color(0xFFDC2626)
-                                    : (isEnterprise
-                                          ? const Color(0xFF0284C7)
-                                          : (isPopular
-                                                ? const Color(0xFFD97706)
-                                                : const Color(0xFF16A34A))),
-                              ),
+                      // CTA Button
+                      SizedBox(
+                        width: double.infinity,
+                        height: 44,
+                        child: ElevatedButton(
+                          onPressed: isCurrent
+                              ? null
+                              : () => _handlePlanAction(plan),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: isCurrent
+                                ? const Color(0xFFE2E8F0)
+                                : (isEnterprise
+                                      ? const Color(0xFF0284C7)
+                                      : (isPopular
+                                            ? const Color(0xFFD97706)
+                                            : const Color(0xFF0F172A))),
+                            foregroundColor: isCurrent
+                                ? const Color(0xFF94A3B8)
+                                : Colors.white,
+                            elevation: isCurrent ? 0 : 2,
+                            shadowColor: isPopular
+                                ? const Color(0xFFD97706).withValues(alpha: 0.3)
+                                : (isEnterprise
+                                      ? const Color(
+                                          0xFF0284C7,
+                                        ).withValues(alpha: 0.3)
+                                      : Colors.black.withValues(alpha: 0.15)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                feature,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isNotIncluded
-                                      ? FontWeight.w500
-                                      : FontWeight.w600,
-                                  color: isNotIncluded
-                                      ? const Color(0xFF64748B)
-                                      : const Color(0xFF334155),
-                                  height: 1.25,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (isCurrent)
+                                const Icon(Icons.check_circle_rounded, size: 16)
+                              else if (isEnterprise)
+                                const Icon(Icons.headset_mic_rounded, size: 16)
+                              else
+                                const Icon(Icons.flash_on_rounded, size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                isCurrent
+                                    ? 'Current Active Plan'
+                                    : (isEnterprise
+                                          ? 'Contact Us'
+                                          : 'Subscribe to ${plan['name']}'),
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.2,
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      );
-                    }),
-                  ],
+                      ),
+
+                      // Enterprise Quick Contact Bar (Phone & Email)
+                      if (isEnterprise) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF0F7FF),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFBFDBFE)),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                            children: [
+                              GestureDetector(
+                                onTap: _makePhoneCall,
+                                child: const Row(
+                                  children: [
+                                    Icon(
+                                      Icons.phone,
+                                      size: 13,
+                                      color: Color(0xFF0284C7),
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      _businessPhone,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF0284C7),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                width: 1,
+                                height: 12,
+                                color: const Color(0xFFCBD5E1),
+                              ),
+                              GestureDetector(
+                                onTap: _sendEmail,
+                                child: const Row(
+                                  children: [
+                                    Icon(
+                                      Icons.email,
+                                      size: 13,
+                                      color: Color(0xFF0284C7),
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Email Us',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF0284C7),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      const SizedBox(height: 14),
+
+                      // Features Checklist (Increased font size & high readability)
+                      const Text(
+                        'What\'s Included:',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
+                      ...List.generate(planFeatures.length, (i) {
+                        final feature = planFeatures[i].toString();
+                        final isNotIncluded = feature.toLowerCase().contains(
+                          'not included',
+                        );
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 7),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                margin: const EdgeInsets.only(top: 2),
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  color: isNotIncluded
+                                      ? const Color(0xFFFEE2E2)
+                                      : (isEnterprise
+                                            ? const Color(0xFFEFF6FF)
+                                            : (isPopular
+                                                  ? const Color(0xFFFEF3C7)
+                                                  : const Color(0xFFF1F5F9))),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  isNotIncluded
+                                      ? Icons.close_rounded
+                                      : Icons.check_rounded,
+                                  size: 13,
+                                  color: isNotIncluded
+                                      ? const Color(0xFFDC2626)
+                                      : (isEnterprise
+                                            ? const Color(0xFF0284C7)
+                                            : (isPopular
+                                                  ? const Color(0xFFD97706)
+                                                  : const Color(0xFF16A34A))),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  feature,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: isNotIncluded
+                                        ? FontWeight.w500
+                                        : FontWeight.w600,
+                                    color: isNotIncluded
+                                        ? const Color(0xFF64748B)
+                                        : const Color(0xFF334155),
+                                    height: 1.25,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
     );
   }
 
