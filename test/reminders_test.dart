@@ -521,4 +521,105 @@ void main() {
       expect(pageThree.endIndex, 23);
     });
   });
+
+  group('Rescheduled tab & one-month renewal highlight', () {
+    ReminderRecord buildRecord({
+      required String rawStatus,
+      required DateTime dueDate,
+      List<ReminderScheduleEntry> schedules = const [],
+    }) {
+      return ReminderRecord(
+        id: 'R900',
+        tenantId: 't1',
+        reminderTitle: 'Test Reminder',
+        customerType: 'normal',
+        customerId: 'c1',
+        customerName: 'Alice',
+        customerPhone: '9876543210',
+        customerEmail: 'a@example.com',
+        mainCategory: 'software_renewal',
+        mainCategoryLabel: 'Software Renewal',
+        subcategory: 'Antivirus',
+        itemName: 'Norton',
+        dueDate: dueDate,
+        reminderSchedules: schedules,
+        inAppChannel: true,
+        emailChannel: false,
+        rawStatus: rawStatus,
+      );
+    }
+
+    test('places rescheduled reminders only in Rescheduled tab until terminal', () {
+      final now = DateTime(2026, 12, 19, 10, 0);
+      final rescheduled = buildRecord(
+        rawStatus: 'upcoming',
+        dueDate: DateTime(2026, 12, 28),
+        schedules: [
+          ReminderScheduleEntry(
+            scheduleId: 'sch_1',
+            scheduledAt: DateTime(2026, 12, 28, 10, 0),
+            label: 'Rescheduled',
+            status: 'pending',
+          ),
+        ],
+      );
+
+      expect(
+        matchesReminderDashboardTab(rescheduled, ReminderDashboardTab.rescheduled, now: now),
+        isTrue,
+      );
+      expect(
+        matchesReminderDashboardTab(rescheduled, ReminderDashboardTab.upcoming, now: now),
+        isFalse,
+      );
+      expect(
+        matchesReminderDashboardTab(rescheduled, ReminderDashboardTab.completed, now: now),
+        isFalse,
+      );
+
+      final completedRescheduled = buildRecord(
+        rawStatus: 'completed',
+        dueDate: DateTime(2026, 12, 28),
+        schedules: rescheduled.reminderSchedules,
+      );
+      expect(
+        matchesReminderDashboardTab(completedRescheduled, ReminderDashboardTab.rescheduled, now: now),
+        isFalse,
+      );
+      expect(
+        matchesReminderDashboardTab(completedRescheduled, ReminderDashboardTab.completed, now: now),
+        isTrue,
+      );
+    });
+
+    test('highlights active reminders due within one month', () {
+      final now = DateTime(2026, 12, 19, 10, 0);
+      final dueInTwoWeeks = buildRecord(
+        rawStatus: 'upcoming',
+        dueDate: DateTime(2027, 1, 2),
+      );
+      final dueInOneMonthExact = buildRecord(
+        rawStatus: 'upcoming',
+        dueDate: DateTime(2027, 1, 19),
+      );
+      final dueMoreThanOneMonth = buildRecord(
+        rawStatus: 'upcoming',
+        dueDate: DateTime(2027, 1, 25),
+      );
+      final completedDueSoon = buildRecord(
+        rawStatus: 'completed',
+        dueDate: DateTime(2026, 12, 22),
+      );
+      final pastDue = buildRecord(
+        rawStatus: 'upcoming',
+        dueDate: DateTime(2026, 12, 10),
+      );
+
+      expect(isRenewalDueWithinOneMonth(dueInTwoWeeks, now: now), isTrue);
+      expect(isRenewalDueWithinOneMonth(dueInOneMonthExact, now: now), isTrue);
+      expect(isRenewalDueWithinOneMonth(dueMoreThanOneMonth, now: now), isFalse);
+      expect(isRenewalDueWithinOneMonth(completedDueSoon, now: now), isFalse);
+      expect(isRenewalDueWithinOneMonth(pastDue, now: now), isFalse);
+    });
+  });
 }

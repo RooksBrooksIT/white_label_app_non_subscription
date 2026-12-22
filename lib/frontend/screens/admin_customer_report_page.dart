@@ -894,19 +894,11 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
             _pdfCustomerInfoSection(records),
             pw.SizedBox(height: 12),
             _pdfSummaryBox(records),
+            pw.SizedBox(height: 14),
+            _pdfSectionTitle('Ticket Details'),
+            pw.SizedBox(height: 6),
+            _pdfTicketDetailsTable(records),
           ];
-          if (records.length > 1) {
-            widgets
-              ..add(pw.SizedBox(height: 14))
-              ..add(_pdfIndex(records));
-          }
-          widgets.add(pw.SizedBox(height: 14));
-          widgets.add(_pdfSectionTitle('Service & Ticket Details'));
-          for (var i = 0; i < records.length; i++) {
-            widgets
-              ..add(pw.SizedBox(height: i == 0 ? 4 : 10))
-              ..add(_pdfCard(records[i], i + 1, records.length));
-          }
           return widgets;
         },
       ),
@@ -1278,6 +1270,75 @@ class _CustomerReportGeneratorState extends State<CustomerReportGenerator>
           ],
         ],
       ),
+    );
+  }
+
+  pw.Widget _pdfTicketDetailsTable(List<Map<String, dynamic>> records) {
+    return pw.Table(
+      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.6),
+      columnWidths: {
+        0: const pw.FixedColumnWidth(28),
+        1: const pw.FlexColumnWidth(1.0),
+        2: const pw.FlexColumnWidth(1.3),
+        3: const pw.FlexColumnWidth(1.4),
+        4: const pw.FlexColumnWidth(1.1),
+        5: const pw.FlexColumnWidth(1.05),
+        6: const pw.FlexColumnWidth(1.0),
+        7: const pw.FlexColumnWidth(0.9),
+      },
+      children: [
+        pw.TableRow(
+          repeat: true,
+          decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F1F5F9')),
+          children: [
+            _pdfTableHeaderCell('SL.NO', align: pw.TextAlign.center),
+            _pdfTableHeaderCell('BOOKING ID'),
+            _pdfTableHeaderCell('CUSTOMER'),
+            _pdfTableHeaderCell('DEVICE / HARDWARE'),
+            _pdfTableHeaderCell('ENGINEER'),
+            _pdfTableHeaderCell('STATUS', align: pw.TextAlign.center),
+            _pdfTableHeaderCell('DATE'),
+            _pdfTableHeaderCell('AMOUNT', align: pw.TextAlign.right),
+          ],
+        ),
+        ...List.generate(records.length, (i) {
+          final r = records[i];
+          final isOdd = i.isOdd;
+          final brandType = _fmtBrandAndType(r);
+          final deviceDisplay =
+              brandType != 'N/A' ? brandType : _fmtDeviceModel(r);
+          final statusText = _fmt(
+            r['engineerStatus'] ?? r['adminStatus'] ?? r['status'],
+          );
+          final dateText = _fmtDate(r['timestamp'] ?? r['createdAt']);
+          return pw.TableRow(
+            decoration: pw.BoxDecoration(
+              color: isOdd ? PdfColor.fromHex('#F8FAFC') : PdfColors.white,
+            ),
+            children: [
+              _pdfTableCell('${i + 1}', align: pw.TextAlign.center),
+              _pdfTableCell(_fmt(r['bookingId']), isBold: true),
+              _pdfTableCell(
+                _fmt(r['customerName'] ?? r['name']),
+                isBold: true,
+              ),
+              _pdfTableCell(deviceDisplay),
+              _pdfTableCell(_fmtEngineer(r)),
+              _pdfTableCell(
+                statusText == 'N/A' ? statusText : statusText.toUpperCase(),
+                align: pw.TextAlign.center,
+              ),
+              _pdfTableCell(dateText),
+              _pdfTableCell(
+                _fmtAmount(r['amount']),
+                align: pw.TextAlign.right,
+                isBold: true,
+                color: _pdfBrand,
+              ),
+            ],
+          );
+        }),
+      ],
     );
   }
 

@@ -3,10 +3,38 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/models/reminder_model.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
+import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
+
+class ReminderMainCategoryOption {
+  final String id;
+  final String name;
+  final DateTime? createdAt;
+
+  const ReminderMainCategoryOption({
+    required this.id,
+    required this.name,
+    this.createdAt,
+  });
+}
+
+class ReminderSubcategoryOption {
+  final String id;
+  final String mainCategory;
+  final String name;
+  final DateTime? createdAt;
+
+  const ReminderSubcategoryOption({
+    required this.id,
+    required this.mainCategory,
+    required this.name,
+    this.createdAt,
+  });
+}
 
 class ReminderOperationException implements Exception {
   final String message;
@@ -14,6 +42,20 @@ class ReminderOperationException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class ReminderTicketAssignmentResult {
+  final String ticketId;
+  final bool createdNew;
+  final String staffId;
+  final String staffName;
+
+  const ReminderTicketAssignmentResult({
+    required this.ticketId,
+    required this.createdNew,
+    required this.staffId,
+    required this.staffName,
+  });
 }
 
 class ReminderService {
@@ -25,6 +67,8 @@ class ReminderService {
   );
 
   static const String remindersCollection = 'reminders';
+  static const String mainCategoryCollection = 'remainder_maincategory';
+  static const String subcategoryCollection = 'remainder_subcategory';
 
   static final RegExp _mobile10DigitRegex = RegExp(r'^\d{10}$');
   static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
@@ -149,6 +193,20 @@ class ReminderService {
     }
     final text = error.toString().replaceFirst('Exception: ', '').trim();
     return text.isNotEmpty ? text : fallback;
+  }
+
+  /// Parses numeric suffix from sequential Reminder IDs (`R001`, `R002`, ...).
+  static int parseReminderSequenceNumber(String? id) {
+    final trimmed = (id ?? '').trim().toUpperCase();
+    final match = RegExp(r'^R(\d+)$').firstMatch(trimmed);
+    if (match == null) return 0;
+    return int.tryParse(match.group(1)!) ?? 0;
+  }
+
+  /// Formats sequential Reminder ID (`R001`, `R002`, `R003`, ...).
+  static String formatSequentialReminderId(int sequenceNumber) {
+    final safeSeq = sequenceNumber < 1 ? 1 : sequenceNumber;
+    return 'R${safeSeq.toString().padLeft(3, '0')}';
   }
 
   /// Generates a unique document ID once per Create Reminder form session
@@ -791,7 +849,7 @@ class ReminderService {
       for (final doc in usersSnap.docs) {
         final d = doc.data();
         final role = (d['role'] ?? '').toString().toLowerCase().trim();
-        if (role != 'admin' && role != 'owner' && role != 'engineer') {
+        if (role != 'engineer' && role != 'staff') {
           continue;
         }
         final name = (d['name'] ?? d['email'] ?? '').toString().trim();
@@ -802,7 +860,7 @@ class ReminderService {
             StaffMemberOption(
               id: doc.id,
               name: name,
-              roleLabel: role == 'engineer' ? 'Engineer' : 'Admin',
+              roleLabel: role == 'engineer' ? 'Engineer' : 'Staff',
               email: (d['email'] ?? '').toString().trim(),
               phone: (d['phone'] ?? '').toString().trim(),
             ),
@@ -924,6 +982,191 @@ class ReminderService {
     );
   }
 
+    Future<List<ReminderMainCategoryOption>> fetchMainCategories({
+    String? tenantId,
+  }) async {
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final snap = await FirestoreService.instance
+        .collection(mainCategoryCollection, tenantId: effectiveTenant)
+        .get();
+    final items = <ReminderMainCategoryOption>[];
+    for (final doc in snap.docs) {
+      final data = doc.data();
+      final name = (data['name'] ?? '').toString().trim();
+      if (name.isEmpty) continue;
+      items.add(
+        ReminderMainCategoryOption(
+          id: doc.id,
+          name: name,
+          createdAt: parseReminderTimestamp(data['createdAt']),
+        ),
+      );
+    }
+    items.sort((a, b) {
+      if (a.createdAt != null && b.createdAt != null) {
+        final cmp = a.createdAt!.compareTo(b.createdAt!);
+        if (cmp != 0) return cmp;
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return items;
+  }
+
+  Future<ReminderMainCategoryOption> addMainCategory({
+    required String name,
+    String? tenantId,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const ReminderOperationException(
+        'Please enter a Main Category name.',
+      );
+    }
+
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final colRef = FirestoreService.instance.collection(
+      mainCategoryCollection,
+      tenantId: effectiveTenant,
+    );
+    final existingSnap = await colRef.get();
+    final lower = trimmed.toLowerCase();
+    for (final doc in existingSnap.docs) {
+      final existingName = (doc.data()['name'] ?? '').toString().trim();
+      if (existingName.toLowerCase() == lower) {
+        throw ReminderOperationException(
+          'Main Category "$trimmed" already exists.',
+        );
+      }
+    }
+
+    final docRef = await colRef.add({
+      'name': trimmed,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    return ReminderMainCategoryOption(
+      id: docRef.id,
+      name: trimmed,
+      createdAt: DateTime.now(),
+    );
+  }
+
+  Future<List<ReminderSubcategoryOption>> fetchSubcategories({
+    required String mainCategoryId,
+    String? tenantId,
+  }) async {
+    final targetCategoryId = mainCategoryId.trim();
+    if (targetCategoryId.isEmpty) return const [];
+
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final snap = await FirestoreService.instance
+        .collection(subcategoryCollection, tenantId: effectiveTenant)
+        .where('mainCategory', isEqualTo: targetCategoryId)
+        .get();
+    final items = <ReminderSubcategoryOption>[];
+    for (final doc in snap.docs) {
+      final data = doc.data();
+      final name = (data['name'] ?? '').toString().trim();
+      if (name.isEmpty) continue;
+      items.add(
+        ReminderSubcategoryOption(
+          id: doc.id,
+          mainCategory: (data['mainCategory'] ?? targetCategoryId).toString(),
+          name: name,
+          createdAt: parseReminderTimestamp(data['createdAt']),
+        ),
+      );
+    }
+    items.sort((a, b) {
+      if (a.createdAt != null && b.createdAt != null) {
+        final cmp = a.createdAt!.compareTo(b.createdAt!);
+        if (cmp != 0) return cmp;
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return items;
+  }
+
+  Future<ReminderSubcategoryOption> addSubcategory({
+    required String mainCategoryId,
+    required String name,
+    String? tenantId,
+  }) async {
+    final parentId = mainCategoryId.trim();
+    final trimmed = name.trim();
+    if (parentId.isEmpty) {
+      throw const ReminderOperationException(
+        'Please select a Main Category first.',
+      );
+    }
+    if (trimmed.isEmpty) {
+      throw const ReminderOperationException(
+        'Please enter a Subcategory name.',
+      );
+    }
+
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final colRef = FirestoreService.instance.collection(
+      subcategoryCollection,
+      tenantId: effectiveTenant,
+    );
+    final existingSnap = await colRef
+        .where('mainCategory', isEqualTo: parentId)
+        .get();
+    final lower = trimmed.toLowerCase();
+    for (final doc in existingSnap.docs) {
+      final existingName = (doc.data()['name'] ?? '').toString().trim();
+      if (existingName.toLowerCase() == lower) {
+        throw ReminderOperationException(
+          'Subcategory "$trimmed" already exists under this Main Category.',
+        );
+      }
+    }
+
+    final docRef = await colRef.add({
+      'mainCategory': parentId,
+      'name': trimmed,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    return ReminderSubcategoryOption(
+      id: docRef.id,
+      mainCategory: parentId,
+      name: trimmed,
+      createdAt: DateTime.now(),
+    );
+  }
+
   /// Creates or updates a Reminder via the backend Cloud Function (`saveReminder`),
   /// with validated organization-scoped Firestore persistence if the callable endpoint
   /// is not yet deployed (`not-found`).
@@ -938,6 +1181,7 @@ class ReminderService {
     required String customerPhone,
     required String customerEmail,
     required String mainCategory,
+    String mainCategoryLabel = '',
     required String subcategory,
     required String itemName,
     String referenceId = '',
@@ -987,6 +1231,8 @@ class ReminderService {
         'customerPhone': customerPhone,
         'customerEmail': customerEmail,
         'mainCategory': mainCategory,
+        if (mainCategoryLabel.trim().isNotEmpty)
+          'mainCategoryLabel': mainCategoryLabel.trim(),
         'subcategory': subcategory,
         'itemName': itemName,
         'referenceId': referenceId,
@@ -1015,7 +1261,9 @@ class ReminderService {
           (e.message == null ||
               e.message!.trim().isEmpty ||
               e.message!.trim().toUpperCase() == 'NOT_FOUND');
-      if (!isUndeployedEndpoint) {
+      final isLegacyCategoryRejection = e.code == 'invalid-argument' &&
+          ((e.message ?? '').toLowerCase().contains('category'));
+      if (!isUndeployedEndpoint && !isLegacyCategoryRejection) {
         throw ReminderOperationException(formatErrorMessage(e));
       }
       debugPrint(
@@ -1033,6 +1281,7 @@ class ReminderService {
         customerPhone: customerPhone,
         customerEmail: customerEmail,
         mainCategory: mainCategory,
+        mainCategoryLabel: mainCategoryLabel,
         subcategory: subcategory,
         itemName: itemName,
         referenceId: referenceId,
@@ -1089,7 +1338,9 @@ class ReminderService {
           (e.message == null ||
               e.message!.trim().isEmpty ||
               e.message!.trim().toUpperCase() == 'NOT_FOUND');
-      if (!isUndeployedEndpoint) {
+      final isLegacyCategoryRejection = e.code == 'invalid-argument' &&
+          ((e.message ?? '').toLowerCase().contains('category'));
+      if (!isUndeployedEndpoint && !isLegacyCategoryRejection) {
         throw ReminderOperationException(formatErrorMessage(e));
       }
       debugPrint(
@@ -1229,6 +1480,7 @@ class ReminderService {
     required String customerPhone,
     required String customerEmail,
     required String mainCategory,
+    String mainCategoryLabel = '',
     required String subcategory,
     required String itemName,
     required String referenceId,
@@ -1246,15 +1498,18 @@ class ReminderService {
     required String notes,
     required List<ReminderAttachment> attachments,
   }) async {
-    final catMeta = ReminderCategoryCatalog.byKey(mainCategory);
-    if (catMeta == null) {
-      throw const ReminderOperationException('Invalid reminder category.');
+    final trimmedMain = mainCategory.trim();
+    final trimmedSub = subcategory.trim();
+    if (trimmedMain.isEmpty) {
+      throw const ReminderOperationException('Main category is required.');
     }
-    if (!catMeta.subcategories.contains(subcategory)) {
-      throw ReminderOperationException(
-        'Invalid subcategory for ${catMeta.label}.',
-      );
+    if (trimmedSub.isEmpty) {
+      throw const ReminderOperationException('Subcategory is required.');
     }
+    final catMeta = ReminderCategoryCatalog.byKey(trimmedMain);
+    final resolvedCategoryLabel = mainCategoryLabel.trim().isNotEmpty
+        ? mainCategoryLabel.trim()
+        : (catMeta?.label ?? trimmedMain);
     if (customerName.trim().isEmpty || itemName.trim().isEmpty) {
       throw const ReminderOperationException(
         'Customer and product/service name are required.',
@@ -1275,15 +1530,30 @@ class ReminderService {
       remindersCollection,
       tenantId: effectiveTenant,
     );
-    final docRef = (reminderId != null && reminderId.isNotEmpty)
+    final counterRef = FirestoreService.instance
+        .collection('counters', tenantId: effectiveTenant)
+        .doc('reminderId');
+
+    final hasExplicitId =
+        (reminderId != null && reminderId.isNotEmpty) ||
+        (clientReminderId != null && clientReminderId.isNotEmpty);
+
+    int highestScanned = 0;
+    if (!hasExplicitId) {
+      final allExistingSnap = await colRef.get();
+      for (final d in allExistingSnap.docs) {
+        final seq = parseReminderSequenceNumber(d.id);
+        if (seq > highestScanned) highestScanned = seq;
+      }
+    }
+
+    final explicitRef = (reminderId != null && reminderId.isNotEmpty)
         ? colRef.doc(reminderId)
         : (clientReminderId != null && clientReminderId.isNotEmpty
             ? colRef.doc(clientReminderId)
-            : colRef.doc());
+            : null);
 
-    final existingSnap = (reminderId != null || clientReminderId != null)
-        ? await docRef.get()
-        : null;
+    final existingSnap = explicitRef != null ? await explicitRef.get() : null;
     if (reminderId != null &&
         reminderId.isNotEmpty &&
         existingSnap != null &&
@@ -1330,7 +1600,6 @@ class ReminderService {
         : '${customerName.trim()} — ${itemName.trim()}';
 
     final payload = <String, dynamic>{
-      'id': docRef.id,
       'tenantId': effectiveTenant,
       'reminderTitle': effectiveTitle,
       'customerType': customerType,
@@ -1338,9 +1607,9 @@ class ReminderService {
       'customerName': customerName.trim(),
       'customerPhone': customerPhone.trim(),
       'customerEmail': customerEmail.trim(),
-      'mainCategory': mainCategory,
-      'mainCategoryLabel': catMeta.label,
-      'subcategory': subcategory,
+      'mainCategory': trimmedMain,
+      'mainCategoryLabel': resolvedCategoryLabel,
+      'subcategory': trimmedSub,
       'itemName': itemName.trim(),
       'referenceId': referenceId.trim(),
       'linkedBarcodeDocId': linkedBarcodeDocId.trim(),
@@ -1387,26 +1656,69 @@ class ReminderService {
       if (existingData == null) 'createdAt': FieldValue.serverTimestamp(),
     };
 
-    final historyRef = docRef.collection('history').doc();
-    final batch = FirebaseFirestore.instance.batch();
-    batch.set(docRef, payload, SetOptions(merge: true));
-    batch.set(historyRef, {
-      'id': historyRef.id,
-      'action': existingData != null ? 'edited' : 'created',
-      'actorUid': currentUser.uid,
-      'actorEmail': caller['email'],
-      'actorName': caller['name'],
-      'details': existingData != null
-          ? 'Updated reminder "$effectiveTitle" (${normalizedSchedules.length} schedule(s))'
-          : 'Created ${catMeta.label} reminder "$effectiveTitle" with ${normalizedSchedules.length} schedule(s)',
-      'previousStatus': previousStatus,
-      'newStatus': nextStatus,
-      'metadata': <String, dynamic>{},
-      'timestamp': FieldValue.serverTimestamp(),
-    });
-    await batch.commit();
+    if (explicitRef != null) {
+      payload['id'] = explicitRef.id;
+      final historyRef = explicitRef.collection('history').doc();
+      final batch = FirebaseFirestore.instance.batch();
+      batch.set(explicitRef, payload, SetOptions(merge: true));
+      batch.set(historyRef, {
+        'id': historyRef.id,
+        'action': existingData != null ? 'edited' : 'created',
+        'actorUid': currentUser.uid,
+        'actorEmail': caller['email'],
+        'actorName': caller['name'],
+        'details': existingData != null
+            ? 'Updated reminder "$effectiveTitle" (${normalizedSchedules.length} schedule(s))'
+            : 'Created $resolvedCategoryLabel reminder "$effectiveTitle" with ${normalizedSchedules.length} schedule(s)',
+        'previousStatus': previousStatus,
+        'newStatus': nextStatus,
+        'metadata': <String, dynamic>{},
+        'timestamp': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      return explicitRef.id;
+    }
 
-    return docRef.id;
+    // Atomically allocate next sequential Reminder ID (R001, R002, ...)
+    return FirebaseFirestore.instance.runTransaction((tx) async {
+      final counterSnap = await tx.get(counterRef);
+      final counterData = counterSnap.data();
+      final counterLast =
+          (counterData?['lastNumber'] as num?)?.toInt() ?? 0;
+      var nextNum =
+          (counterLast > highestScanned ? counterLast : highestScanned) + 1;
+      var candidateId = formatSequentialReminderId(nextNum);
+      var targetRef = colRef.doc(candidateId);
+
+      while ((await tx.get(targetRef)).exists) {
+        nextNum += 1;
+        candidateId = formatSequentialReminderId(nextNum);
+        targetRef = colRef.doc(candidateId);
+      }
+
+      payload['id'] = candidateId;
+      final historyRef = targetRef.collection('history').doc();
+      tx.set(counterRef, {
+        'lastNumber': nextNum,
+        'lastId': candidateId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      tx.set(targetRef, payload, SetOptions(merge: true));
+      tx.set(historyRef, {
+        'id': historyRef.id,
+        'action': 'created',
+        'actorUid': currentUser.uid,
+        'actorEmail': caller['email'],
+        'actorName': caller['name'],
+        'details':
+            'Created $resolvedCategoryLabel reminder "$effectiveTitle" with ${normalizedSchedules.length} schedule(s)',
+        'previousStatus': previousStatus,
+        'newStatus': nextStatus,
+        'metadata': <String, dynamic>{},
+        'timestamp': FieldValue.serverTimestamp(),
+      });
+      return candidateId;
+    });
   }
 
   Future<void> _transitionReminderStatusDirect({
@@ -1516,5 +1828,353 @@ class ReminderService {
         'timestamp': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  /// Generates the next sequential S-series service ticket ID (`S0001`, `S0002`, ...)
+  /// using `{tenantId}/data/counters/serviceTicketId` with fallback scanning on
+  /// `Admin_ticket_entry` inside a Firestore transaction.
+  Future<String> getNextSequenceId({String? tenantId}) async {
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final counterRef = FirestoreService.instance
+        .collection('counters', tenantId: effectiveTenant)
+        .doc('serviceTicketId');
+    final adminCol = FirestoreService.instance.collection(
+      'Admin_ticket_entry',
+      tenantId: effectiveTenant,
+    );
+
+    return FirebaseFirestore.instance.runTransaction((tx) async {
+      final snapshot = await tx.get(counterRef);
+      int lastId = 0;
+      if (snapshot.exists &&
+          snapshot.data() != null &&
+          snapshot.data()!['lastId'] != null) {
+        lastId = (snapshot.data()!['lastId'] as num).toInt();
+      } else {
+        final adminSnapshot = await adminCol.get();
+        final RegExp sPattern = RegExp(r'^S(\d+)$', caseSensitive: false);
+        int highest = 0;
+        for (final doc in adminSnapshot.docs) {
+          final bookingId =
+              (doc.data()['bookingId'] ?? doc.id).toString().trim();
+          final match = sPattern.firstMatch(bookingId);
+          if (match != null) {
+            final numVal = int.tryParse(match.group(1)!);
+            if (numVal != null && numVal > highest) highest = numVal;
+          }
+        }
+        lastId = highest;
+      }
+
+      var nextId = lastId + 1;
+      var candidate = 'S${nextId.toString().padLeft(4, '0')}';
+      while ((await tx.get(adminCol.doc(candidate))).exists) {
+        nextId += 1;
+        candidate = 'S${nextId.toString().padLeft(4, '0')}';
+      }
+
+      tx.set(counterRef, {'lastId': nextId}, SetOptions(merge: true));
+      return candidate;
+    });
+  }
+
+  static bool _isTicketCancelledData(Map<String, dynamic> data) {
+    final fields = [
+      data['status'],
+      data['adminStatus'],
+      data['engineerStatus'],
+      data['customerStatus'],
+      data['Customer_decision'],
+    ];
+    for (final f in fields) {
+      final s = (f ?? '').toString().toLowerCase().trim();
+      if (s == 'cancelled' || s == 'canceled' || s.contains('cancel')) {
+        return true;
+      }
+    }
+    return data['isCancelled'] == true ||
+        data['isCanceled'] == true ||
+        data['cancelledAt'] != null;
+  }
+
+  /// Shared service function that assigns an Engineer to an existing reminder and
+  /// creates or updates the linked service ticket in `Admin_ticket_entry` and
+  /// `Raised_tickets`, updates `reminders/{reminderId}`, appends reminder history,
+  /// and sends a non-blocking Engineer notification.
+  Future<ReminderTicketAssignmentResult> assignEngineerAndSyncTicket({
+    required String reminderId,
+    required String staffId,
+    required String staffName,
+    String? tenantId,
+  }) async {
+    final cleanStaffId = staffId.trim();
+    final cleanStaffName = staffName.trim();
+    final cleanReminderId = reminderId.trim();
+
+    if (cleanStaffId.isEmpty) {
+      throw const ReminderOperationException(
+        'Engineer ID is required for assignment.',
+      );
+    }
+    if (cleanStaffName.isEmpty) {
+      throw const ReminderOperationException(
+        'Engineer name is required for assignment.',
+      );
+    }
+    if (cleanReminderId.isEmpty) {
+      throw const ReminderOperationException('Reminder ID is required.');
+    }
+
+    final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
+        ? tenantId
+        : await resolveTenantId();
+    if (effectiveTenant.isEmpty) {
+      throw const ReminderOperationException(
+        'Organization workspace not found. Please log in again.',
+      );
+    }
+
+    final reminderRef = FirestoreService.instance
+        .collection(remindersCollection, tenantId: effectiveTenant)
+        .doc(cleanReminderId);
+    final reminderSnap = await reminderRef.get();
+    if (!reminderSnap.exists || reminderSnap.data() == null) {
+      throw const ReminderOperationException('Reminder record not found.');
+    }
+
+    final reminderData = reminderSnap.data()!;
+    final prevStaffId = (reminderData['assignedStaffId'] ?? '').toString().trim();
+    final prevStaffName =
+        (reminderData['assignedStaffName'] ?? '').toString().trim();
+    final existingLinkedTicketId =
+        (reminderData['linkedTicketId'] ?? '').toString().trim();
+
+    final adminTicketsCol = FirestoreService.instance.collection(
+      'Admin_ticket_entry',
+      tenantId: effectiveTenant,
+    );
+    final raisedTicketsCol = FirestoreService.instance.collection(
+      'Raised_tickets',
+      tenantId: effectiveTenant,
+    );
+
+    String targetTicketId = '';
+    bool createNewTicket = true;
+
+    if (existingLinkedTicketId.isNotEmpty) {
+      final existingTicketSnap =
+          await adminTicketsCol.doc(existingLinkedTicketId).get();
+      if (existingTicketSnap.exists && existingTicketSnap.data() != null) {
+        if (!_isTicketCancelledData(existingTicketSnap.data()!)) {
+          targetTicketId = existingLinkedTicketId;
+          createNewTicket = false;
+        }
+      }
+    }
+
+    if (createNewTicket) {
+      targetTicketId = await getNextSequenceId(tenantId: effectiveTenant);
+    }
+
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final customerName =
+        (reminderData['customerName'] ?? '').toString().trim();
+    final mobileNumber =
+        (reminderData['mobileNumber'] ?? reminderData['customerPhone'] ?? '')
+            .toString()
+            .trim();
+    final customerId = (reminderData['customerId'] ?? '').toString().trim();
+    final customerType =
+        (reminderData['customerType'] ?? 'normal').toString().trim();
+    final itemName = (reminderData['itemName'] ?? '').toString().trim();
+    final reminderTitle =
+        (reminderData['reminderTitle'] ?? '').toString().trim();
+    final rawDetails = reminderData['categoryDetails'];
+    final categoryDetails = rawDetails is Map
+        ? Map<String, dynamic>.from(rawDetails)
+        : <String, dynamic>{};
+    final brandModel = (categoryDetails['brandModel'] ?? '').toString().trim();
+
+    final combinedMessage = [
+      if (reminderTitle.isNotEmpty) reminderTitle,
+      if (itemName.isNotEmpty) itemName,
+    ].join(' — ');
+
+    final dueDate =
+        parseReminderTimestamp(reminderData['dueDate']) ?? DateTime.now();
+    DateTime? nextScheduleAt;
+    final rawSchedules = reminderData['reminderSchedules'];
+    if (rawSchedules is List) {
+      final parsedDates = <DateTime>[];
+      for (final item in rawSchedules) {
+        if (item is Map) {
+          final status = (item['status'] ?? 'pending').toString().toLowerCase();
+          final dt = parseReminderTimestamp(item['scheduledAt']);
+          if (dt != null && status == 'pending') {
+            parsedDates.add(dt);
+          }
+        }
+      }
+      if (parsedDates.isNotEmpty) {
+        parsedDates.sort();
+        nextScheduleAt = parsedDates.first;
+      }
+    }
+
+    final expectedVisitDt = nextScheduleAt ?? dueDate;
+    final visitDateStr = DateFormat('dd MMMM yyyy').format(dueDate);
+    final visitTimeStr =
+        nextScheduleAt != null ? DateFormat('h:mm a').format(nextScheduleAt) : '';
+
+    if (createNewTicket) {
+      final ticketPayload = <String, dynamic>{
+        'id': customerId,
+        'customerId': customerId,
+        'customerid': customerId,
+        'bookingId': targetTicketId,
+        'ticketId': targetTicketId,
+        'ticket_id': targetTicketId,
+        'ticketNumber': targetTicketId,
+        'customerName': customerName,
+        'mobileNumber': mobileNumber,
+        'customerType': customerType,
+        'deviceType': itemName,
+        'DeviceName': itemName,
+        'deviceBrand': brandModel,
+        'message': combinedMessage,
+        'issueDescription': combinedMessage,
+        'jobType': 'Service',
+        'JobType': 'Service',
+        'expectedVisitDate': visitDateStr,
+        'expectedVisitTime': visitTimeStr,
+        'expectedVisitAt': Timestamp.fromDate(expectedVisitDt.toUtc()),
+        'assignedEmployee': cleanStaffName,
+        'assignedEngineer': cleanStaffName,
+        'assignedEngineerId': cleanStaffId,
+        'assignedUsers': [cleanStaffName],
+        'assignedUserIds': [cleanStaffId],
+        'status': 'Assigned',
+        'adminStatus': 'Assigned',
+        'engineerStatus': 'Assigned',
+        'customerStatus': 'Ticket Created',
+        'AssignedTimestamp': FieldValue.serverTimestamp(),
+        'assignedAt': FieldValue.serverTimestamp(),
+        'sourceType': 'reminder',
+        'reminderId': cleanReminderId,
+        'linkedReminderId': cleanReminderId,
+        'reminderTitle': reminderTitle,
+        'tenantId': effectiveTenant,
+        'createdBy': currentUser?.uid ?? '',
+        'createdByEmail': currentUser?.email ?? '',
+        'timestamp': FieldValue.serverTimestamp(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      await adminTicketsCol.doc(targetTicketId).set(ticketPayload);
+      await raisedTicketsCol
+          .doc(targetTicketId)
+          .set(ticketPayload, SetOptions(merge: true));
+    } else {
+      final updatePayload = <String, dynamic>{
+        'assignedEmployee': cleanStaffName,
+        'assignedEngineer': cleanStaffName,
+        'assignedEngineerId': cleanStaffId,
+        'assignedUsers': [cleanStaffName],
+        'assignedUserIds': [cleanStaffId],
+        'status': 'Assigned',
+        'adminStatus': 'Assigned',
+        'engineerStatus': 'Assigned',
+        'AssignedTimestamp': FieldValue.serverTimestamp(),
+        'assignedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+        'sourceType': 'reminder',
+        'reminderId': cleanReminderId,
+        'linkedReminderId': cleanReminderId,
+        'reminderTitle': reminderTitle,
+      };
+
+      await adminTicketsCol
+          .doc(targetTicketId)
+          .set(updatePayload, SetOptions(merge: true));
+      await raisedTicketsCol
+          .doc(targetTicketId)
+          .set(updatePayload, SetOptions(merge: true));
+    }
+
+    final staffChanged = prevStaffId != cleanStaffId ||
+        prevStaffName.toLowerCase() != cleanStaffName.toLowerCase();
+    final ticketChanged = existingLinkedTicketId != targetTicketId;
+
+    await reminderRef.set({
+      'assignedStaffId': cleanStaffId,
+      'assignedStaffName': cleanStaffName,
+      'linkedTicketId': targetTicketId,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    if (staffChanged || ticketChanged) {
+      final historyRef = reminderRef.collection('history').doc();
+      final fromName = prevStaffName.isEmpty ? 'Unassigned' : prevStaffName;
+      await historyRef.set({
+        'id': historyRef.id,
+        'action': 'assigned_staff',
+        'actorUid': currentUser?.uid ?? '',
+        'actorEmail': currentUser?.email ?? '',
+        'actorName': currentUser?.displayName ?? currentUser?.email ?? 'Admin',
+        'details':
+            'Assigned staff changed from $fromName to $cleanStaffName (Ticket $targetTicketId)',
+        'metadata': <String, dynamic>{
+          'assignedStaffId': cleanStaffId,
+          'assignedStaffName': cleanStaffName,
+          'linkedTicketId': targetTicketId,
+        },
+        'timestamp': FieldValue.serverTimestamp(),
+      });
+    }
+
+    // Non-blocking Engineer notification (only when newly created or engineer changed)
+    if (createNewTicket || staffChanged) {
+      try {
+        final itemLabel = itemName.isNotEmpty ? itemName : reminderTitle;
+        await NotificationService.sendNotificationToFirestore(
+          audience: 'engineer',
+          engineerName: cleanStaffName,
+          title: 'Ticket Assigned',
+          body: 'Ticket $targetTicketId ($itemLabel) has been assigned to you.',
+          type: 'new_assignment',
+          bookingId: targetTicketId,
+          customerId: customerId,
+          customerName: customerName,
+          tenantId: effectiveTenant,
+          additionalData: {
+            'engineerId': cleanStaffId,
+            'ticketId': targetTicketId,
+            'reminderId': cleanReminderId,
+            'sourceType': 'reminder',
+            'eventId': 'assign_eng_${targetTicketId}_$cleanStaffId',
+          },
+        );
+      } catch (e) {
+        debugPrint(
+          'ReminderService.assignEngineerAndSyncTicket notification warning: $e',
+        );
+      }
+    }
+
+    return ReminderTicketAssignmentResult(
+      ticketId: targetTicketId,
+      createdNew: createNewTicket,
+      staffId: cleanStaffId,
+      staffName: cleanStaffName,
+    );
   }
 }

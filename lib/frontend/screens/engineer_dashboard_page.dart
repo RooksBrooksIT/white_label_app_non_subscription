@@ -25,6 +25,7 @@ import 'package:subscription_rooks_app/services/location_service.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/services/storage_service.dart';
+import 'package:subscription_rooks_app/widgets/organization_brand_logo.dart';
 import 'package:subscription_rooks_app/services/attendance_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_location_screen.dart';
 import 'package:subscription_rooks_app/services/app_tour_service.dart';
@@ -448,9 +449,13 @@ class AdminDetails {
         ? rawEngStatus
         : (rawAdmStatus.isNotEmpty ? rawAdmStatus : rawDocStatus);
 
+    final resolvedBookingId = (data['bookingId'] ?? data['ticketId'] ?? '')
+        .toString()
+        .trim();
+
     return AdminDetails(
       docId: doc.id,
-      bookingId: data['bookingId'] ?? '',
+      bookingId: resolvedBookingId.isNotEmpty ? resolvedBookingId : doc.id,
       customerName: data['customerName'] ?? '',
       deviceBrand: data['deviceBrand'] ?? '',
       deviceType: data['deviceType'] ?? '',
@@ -812,11 +817,16 @@ class _ProfessionalNavigationDrawerState
     extends State<ProfessionalNavigationDrawer>
     with SingleTickerProviderStateMixin {
   late AnimationController _animController;
+  late final Future<DocumentSnapshot> _userProfileFuture;
 
   @override
   void initState() {
     super.initState();
     StorageService.instance.preloadQRCodeCache();
+    _userProfileFuture = FirestoreService.instance
+        .collection('users')
+        .doc(FirebaseAuth.instance.currentUser?.uid)
+        .get();
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 450),
@@ -900,10 +910,7 @@ class _ProfessionalNavigationDrawerState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     FutureBuilder<DocumentSnapshot>(
-                      future: FirestoreService.instance
-                          .collection('users')
-                          .doc(FirebaseAuth.instance.currentUser?.uid)
-                          .get(),
+                      future: _userProfileFuture,
                       builder: (context, snapshot) {
                         String? photoUrl;
                         if (snapshot.hasData &&
@@ -1356,12 +1363,37 @@ class _EngineerPageState extends State<EngineerPage> {
   bool _geoLocationEnabled = true;
   StreamSubscription<Map<String, dynamic>?>? _subscriptionSubscription;
   late String _engineerUserId;
+  late Stream<QuerySnapshot> _engineerTicketsStream;
+  late final Stream<QuerySnapshot> _engineerProfileStream;
+
+  Stream<QuerySnapshot> _createEngineerTicketsStream() {
+    return FirestoreService.instance
+        .collection('Admin_ticket_entry')
+        .where(_buildEngineerFilter())
+        .snapshots()
+        .asBroadcastStream();
+  }
 
   @override
   void initState() {
     super.initState();
     _engineerUserId = widget.userId ?? '';
+    _engineerTicketsStream = _createEngineerTicketsStream();
+    _engineerProfileStream = FirestoreService.instance
+        .collection(
+          'EngineerLogin',
+          tenantId: ThemeService.instance.databaseName,
+        )
+        .where('Username', isEqualTo: widget.userName)
+        .limit(1)
+        .snapshots();
     _initEngineerUserId();
+    AuthStateService.instance.startEngineerStatusMonitor(
+      tenantId: ThemeService.instance.databaseName,
+      username: widget.userName,
+      email: widget.userEmail,
+      engineerDocId: _engineerUserId,
+    );
 
     final currentEngUid =
         widget.userId ?? FirebaseAuth.instance.currentUser?.uid;
@@ -1381,6 +1413,11 @@ class _EngineerPageState extends State<EngineerPage> {
     _fetchInitialOnlineStatus();
     _checkAttendanceStatus();
     _fetchSubscriptionData();
+    if (ThemeService.instance.databaseName.isNotEmpty) {
+      FirestoreService.instance
+          .syncBranding(ThemeService.instance.databaseName)
+          .catchError((_) {});
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(milliseconds: 900), () {
@@ -1395,7 +1432,12 @@ class _EngineerPageState extends State<EngineerPage> {
       final cached =
           prefs.getString('engineerUserId') ?? prefs.getString('userId') ?? '';
       if (cached.isNotEmpty && cached != _engineerUserId) {
-        if (mounted) setState(() => _engineerUserId = cached);
+        if (mounted) {
+          setState(() {
+            _engineerUserId = cached;
+            _engineerTicketsStream = _createEngineerTicketsStream();
+          });
+        }
       } else if (_engineerUserId.isEmpty && widget.userName.isNotEmpty) {
         final snap = await FirestoreService.instance
             .collection('EngineerLogin')
@@ -1405,7 +1447,12 @@ class _EngineerPageState extends State<EngineerPage> {
         if (snap.docs.isNotEmpty) {
           final id = snap.docs.first.id;
           await prefs.setString('engineerUserId', id);
-          if (mounted) setState(() => _engineerUserId = id);
+          if (mounted) {
+            setState(() {
+              _engineerUserId = id;
+              _engineerTicketsStream = _createEngineerTicketsStream();
+            });
+          }
           NotificationService.instance.registerToken(
             role: 'engineer',
             userId: id,
@@ -1779,6 +1826,7 @@ class _EngineerPageState extends State<EngineerPage> {
 
   @override
   void dispose() {
+    AuthStateService.instance.stopEngineerStatusMonitor();
     _subscriptionSubscription?.cancel();
     _searchDebounceTimer?.cancel();
     _searchController.dispose();
@@ -2570,46 +2618,28 @@ class _EngineerPageState extends State<EngineerPage> {
               key: _engProfileHeaderKey,
               child: Row(
                 children: [
-                  if (ThemeService.instance.logoUrl != null)
-                    CircleAvatar(
-                      radius: 18,
-                      backgroundColor: const Color(0xFFF1F5F9),
-                      backgroundImage: NetworkImage(
-                        ThemeService.instance.logoUrl!,
-                      ),
-                    )
-                  else
-                    CircleAvatar(
-                      radius: 18,
-                      backgroundColor: Theme.of(
-                        context,
-                      ).primaryColor.withValues(alpha: 0.1),
-                      child: Text(
-                        widget.userName.isNotEmpty
-                            ? widget.userName[0].toUpperCase()
-                            : 'E',
-                        style: TextStyle(
-                          color: Theme.of(context).primaryColor,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
+                  const OrganizationBrandLogo(
+                    radius: 18,
+                    backgroundColor: Color(0xFFF1F5F9),
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          ThemeService.instance.appName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF94A3B8),
-                            letterSpacing: 0.8,
+                        ListenableBuilder(
+                          listenable: ThemeService.instance,
+                          builder: (context, _) => Text(
+                            OrganizationBrandLogo.resolveAppName(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF94A3B8),
+                              letterSpacing: 0.8,
+                            ),
                           ),
                         ),
                         Text(
@@ -3187,10 +3217,7 @@ class _EngineerPageState extends State<EngineerPage> {
 
   Widget _buildStatsCards() {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .where(_buildEngineerFilter())
-          .snapshots(),
+      stream: _engineerTicketsStream,
       builder: (context, snapshot) {
         int totalCompleted = 0;
         int activeTasks = 0;
@@ -3282,10 +3309,7 @@ class _EngineerPageState extends State<EngineerPage> {
 
   Widget _buildWorkSummaryDashboard() {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .where(_buildEngineerFilter())
-          .snapshots(),
+      stream: _engineerTicketsStream,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
@@ -3739,10 +3763,7 @@ class _EngineerPageState extends State<EngineerPage> {
     final primary = Theme.of(context).primaryColor;
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .where(_buildEngineerFilter())
-          .snapshots(),
+      stream: _engineerTicketsStream,
       builder: (context, snapshot) {
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
           return _buildNoActiveTasksEmptyState(primary);
@@ -4679,14 +4700,7 @@ class _EngineerPageState extends State<EngineerPage> {
     final primary = Theme.of(context).primaryColor;
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection(
-            'EngineerLogin',
-            tenantId: ThemeService.instance.databaseName,
-          )
-          .where('Username', isEqualTo: widget.userName)
-          .limit(1)
-          .snapshots(),
+      stream: _engineerProfileStream,
       builder: (context, snapshot) {
         Map<String, dynamic> data = {};
         if (snapshot.hasData && snapshot.data!.docs.isNotEmpty) {
@@ -4984,10 +4998,7 @@ class _EngineerPageState extends State<EngineerPage> {
 
   Widget _buildBookingsView() {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .where(_buildEngineerFilter())
-          .snapshots(),
+      stream: _engineerTicketsStream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting && _isLoading) {
           return const ProfessionalLoadingSpinner();
@@ -6208,8 +6219,14 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     _listenToTicketDoc();
   }
 
+  String get _effectiveTicketId {
+    final bId = widget.booking.bookingId.trim();
+    if (bId.isNotEmpty) return bId;
+    return widget.booking.docId.trim();
+  }
+
   void _listenToTicketDoc() {
-    final bookingId = widget.booking.bookingId.trim();
+    final bookingId = _effectiveTicketId;
     if (bookingId.isEmpty) return;
     _ticketSubscription = FirestoreService.instance
         .collection('Admin_ticket_entry')
@@ -6283,30 +6300,43 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   }
 
   void _loadExistingPayments() {
+    final ticketId = _effectiveTicketId;
+    if (ticketId.isEmpty) return;
     FirestoreService.instance
         .collection('Admin_ticket_entry')
-        .where('bookingId', isEqualTo: widget.booking.bookingId)
+        .doc(ticketId)
         .get()
-        .then((query) {
-          if (query.docs.isNotEmpty) {
-            var data = query.docs.first.data();
-            if (data.containsKey('payments') && data['payments'] is List) {
-              try {
-                List paymentsList = data['payments'];
-                final parsed = paymentsList
-                    .map<Map<String, dynamic>>((p) {
-                      if (p is Map) return Map<String, dynamic>.from(p);
-                      return {};
-                    })
-                    .where((m) => m.isNotEmpty)
-                    .toList();
-
-                setState(() {
-                  _payments = parsed;
-                });
-                _recomputeTotalAmountFromPayments();
-              } catch (_) {}
+        .then((docSnap) async {
+          Map<String, dynamic>? data = docSnap.data();
+          if (data == null) {
+            final query = await FirestoreService.instance
+                .collection('Admin_ticket_entry')
+                .where('bookingId', isEqualTo: ticketId)
+                .limit(1)
+                .get();
+            if (query.docs.isNotEmpty) {
+              data = query.docs.first.data();
             }
+          }
+          if (data != null &&
+              data.containsKey('payments') &&
+              data['payments'] is List) {
+            try {
+              List paymentsList = data['payments'];
+              final parsed = paymentsList
+                  .map<Map<String, dynamic>>((p) {
+                    if (p is Map) return Map<String, dynamic>.from(p);
+                    return {};
+                  })
+                  .where((m) => m.isNotEmpty)
+                  .toList();
+
+              if (!mounted) return;
+              setState(() {
+                _payments = parsed;
+              });
+              _recomputeTotalAmountFromPayments();
+            } catch (_) {}
           }
         });
   }
@@ -6427,12 +6457,15 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
       return;
     }
 
+    final now = DateTime.now();
     Map<String, dynamic> paymentEntry = {
       'paymentType': paymentTypeToSave,
       'paymentMethod': method,
       'amount': amt,
       'addedBy': widget.userName,
       'addedAt': Timestamp.now(),
+      'visitDate': DateFormat('yyyy-MM-dd').format(now),
+      'ticketStatus': _currentStatus,
     };
 
     setState(() {
@@ -6584,7 +6617,14 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     if (confirm == true) {
       setState(() => _isUploading = true);
       try {
-        final String bookingId = widget.booking.bookingId.trim();
+        final String bookingId = _effectiveTicketId;
+        if (bookingId.isEmpty) {
+          _showSnackBar(
+            'Unable to update ticket: missing ticket ID.',
+            ProfessionalTheme.error,
+          );
+          return;
+        }
         AdminDetails effectiveBooking = widget.booking;
 
         // 2. Backend verification: Check live ticket assignment in Firestore database
@@ -6667,7 +6707,9 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
 
         if (_payments.isNotEmpty) {
           updateData['payments'] = _payments.map((p) {
-            return {...p, 'addedAt': Timestamp.now()};
+            final copy = Map<String, dynamic>.from(p);
+            copy['addedAt'] ??= Timestamp.now();
+            return copy;
           }).toList();
         }
 
@@ -6731,9 +6773,11 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               'updatedBy': widget.userName,
               'updatedAt': FieldValue.serverTimestamp(),
               'imageUrls': allImageUrls,
-              'payments': _payments
-                  .map((p) => {...p, 'addedAt': Timestamp.now()})
-                  .toList(),
+              'payments': _payments.map((p) {
+                final copy = Map<String, dynamic>.from(p);
+                copy['addedAt'] ??= Timestamp.now();
+                return copy;
+              }).toList(),
               'lat': _capturedLat,
               'lng': _capturedLng,
             }, SetOptions(merge: true));
@@ -6744,9 +6788,9 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           audience: 'admin',
           title: 'Engineer Job Update',
           body:
-              'Engineer ${widget.userName} updated ticket ${widget.booking.bookingId} to: $_currentStatus',
+              'Engineer ${widget.userName} updated ticket $bookingId to: $_currentStatus',
           type: 'engineer_status_update',
-          bookingId: widget.booking.bookingId,
+          bookingId: bookingId,
           engineerName: widget.userName,
           customerName: widget.booking.customerName,
         );
@@ -6795,7 +6839,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             ? 'Status updated to $_currentStatus — $compactDesc'
             : 'Status updated to $_currentStatus';
         final engNotifBody =
-            'Ticket #${widget.booking.bookingId} ($custLabel): $updateSummary';
+            'Ticket #$bookingId ($custLabel): $updateSummary';
         final eventPrefix =
             'eng_upd_${bookingId}_${DateTime.now().millisecondsSinceEpoch}';
 
@@ -6819,11 +6863,11 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           await NotificationService.sendNotificationToFirestore(
             audience: 'engineer',
             engineerName: targetEng,
-            bookingId: widget.booking.bookingId,
+            bookingId: bookingId,
             customerId: effectiveBooking.customerId,
             customerName: custLabel,
             type: 'ticket_updated',
-            title: 'Ticket #${widget.booking.bookingId} Updated',
+            title: 'Ticket #$bookingId Updated',
             body: engNotifBody,
             additionalData: {
               if (targetEngId.isNotEmpty) 'engineerId': targetEngId,
@@ -6837,19 +6881,9 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           );
         }
 
-        if (isNowCompleted &&
-            !widget.booking.completionFeedbackNotificationSent) {
-          await NotificationService.sendNotificationToFirestore(
-            audience: 'customer',
-            title: 'Service Completed – Share Your Feedback',
-            body:
-                'Your service ticket ${widget.booking.bookingId} has been completed successfully. Please share your rating and feedback about our service.',
-            type: 'ticket_completed_feedback',
-            bookingId: widget.booking.bookingId,
-            customerName: widget.booking.customerName,
-            customerId: widget.booking.customerId,
-          );
-        }
+        // Completion feedback & status update notifications to the customer are
+        // dispatched authoritatively by Cloud Functions (processTicketStatusUpdate)
+        // with cross-collection deduplication across Admin_ticket_entry and Raised_tickets.
 
         setState(() {
           _imageFiles = [];
@@ -8770,7 +8804,187 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     );
   }
 
+  DateTime _resolvePaymentDate(Map<String, dynamic> payment) {
+    final raw = payment['addedAt'] ?? payment['visitDate'] ?? payment['date'];
+    if (raw is Timestamp) return raw.toDate().toLocal();
+    if (raw is DateTime) return raw.toLocal();
+    if (raw is int) {
+      return DateTime.fromMillisecondsSinceEpoch(raw).toLocal();
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      final parsed = DateTime.tryParse(raw.trim());
+      if (parsed != null) return parsed.toLocal();
+    }
+    return DateTime.now();
+  }
+
+  bool _isCurrentDatePayment(Map<String, dynamic> payment) {
+    final dt = _resolvePaymentDate(payment);
+    final now = DateTime.now();
+    return dt.year == now.year && dt.month == now.month && dt.day == now.day;
+  }
+
+  String _formatPaymentAmount(dynamic rawAmount) {
+    final numVal = rawAmount is num
+        ? rawAmount.toDouble()
+        : double.tryParse(rawAmount?.toString() ?? '') ?? 0.0;
+    if (numVal == numVal.truncateToDouble()) {
+      return numVal.toInt().toString();
+    }
+    return numVal.toStringAsFixed(2);
+  }
+
+  Future<void> _editCurrentDatePayment(int index) async {
+    if (!_canEditControls || index < 0 || index >= _payments.length) return;
+    final payment = _payments[index];
+    if (!_isCurrentDatePayment(payment)) return;
+
+    final amountCtrl = TextEditingController(
+      text: _formatPaymentAmount(payment['amount']),
+    );
+    String selectedType =
+        (payment['paymentType'] ?? _selectedPaymentType).toString();
+    String selectedMethod =
+        (payment['paymentMethod'] ?? _selectedPaymentMethod).toString();
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          title: const Text(
+            'Edit Payment',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: const [
+                  'Cash',
+                  'UPI Transaction',
+                  'Bank Transfer',
+                  'Card',
+                ].contains(selectedType)
+                    ? selectedType
+                    : null,
+                decoration: const InputDecoration(
+                  labelText: 'Payment Method',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: const [
+                  'Cash',
+                  'UPI Transaction',
+                  'Bank Transfer',
+                  'Card',
+                ]
+                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setDialogState(() => selectedType = v);
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: const [
+                  'Visiting Charge',
+                  'Spare Charge',
+                  'Service Charge',
+                  'Delivery Charge',
+                ].contains(selectedMethod)
+                    ? selectedMethod
+                    : null,
+                decoration: const InputDecoration(
+                  labelText: 'Charge Type',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: const [
+                  'Visiting Charge',
+                  'Spare Charge',
+                  'Service Charge',
+                  'Delivery Charge',
+                ]
+                    .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setDialogState(() => selectedMethod = v);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amountCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Amount',
+                  prefixText: '₹ ',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final parsed = double.tryParse(amountCtrl.text.trim());
+                if (parsed == null || parsed < 0) return;
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true && mounted) {
+      final parsed = double.tryParse(amountCtrl.text.trim());
+      if (parsed != null) {
+        setState(() {
+          _payments[index] = {
+            ..._payments[index],
+            'paymentType': selectedType,
+            'paymentMethod': selectedMethod,
+            'amount': parsed,
+          };
+          _recomputeTotalAmountFromPayments();
+        });
+      }
+    }
+  }
+
   Widget _buildPaymentsTable() {
+    // Group payments by calendar date (yyyy-MM-dd) while preserving original indices
+    final Map<String, List<MapEntry<int, Map<String, dynamic>>>> grouped = {};
+    final Map<String, DateTime> groupDates = {};
+
+    for (final entry in _payments.asMap().entries) {
+      final dt = _resolvePaymentDate(entry.value);
+      final dateKey = DateFormat('yyyy-MM-dd').format(dt);
+      grouped.putIfAbsent(dateKey, () => []).add(entry);
+      groupDates.putIfAbsent(
+        dateKey,
+        () => DateTime(dt.year, dt.month, dt.day),
+      );
+    }
+
+    final sortedKeys = grouped.keys.toList()
+      ..sort((a, b) => groupDates[b]!.compareTo(groupDates[a]!));
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -8783,65 +8997,171 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        ..._payments.asMap().entries.map((entry) {
-          final index = entry.key;
-          final payment = entry.value;
+        ...sortedKeys.map((dateKey) {
+          final groupDate = groupDates[dateKey]!;
+          final entries = grouped[dateKey]!;
+          final now = DateTime.now();
+          final isTodayGroup =
+              groupDate.year == now.year &&
+              groupDate.month == now.month &&
+              groupDate.day == now.day;
+          final formattedVisitDate = DateFormat('MMM d, yyyy').format(groupDate);
+          final groupTicketStatus =
+              (entries.first.value['ticketStatus'] ??
+                      (isTodayGroup
+                          ? _currentStatus
+                          : widget.booking.selectedStatus))
+                  .toString()
+                  .trim();
+
           return Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: const Color(0xFFF1F5F9),
-              borderRadius: BorderRadius.circular(8),
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        payment['paymentType'] ?? '',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF0F172A),
-                        ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Visit Date',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF64748B),
+                        fontWeight: FontWeight.w500,
                       ),
-                      Text(
-                        payment['paymentMethod'] ?? '',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Text(
-                  '₹${payment['amount']}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: Theme.of(context).primaryColor,
-                  ),
-                ),
-                if (_canEditControls) ...[
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        _payments.removeAt(index);
-                        _recomputeTotalAmountFromPayments();
-                      });
-                    },
-                    child: const Icon(
-                      Icons.delete,
-                      size: 18,
-                      color: Colors.redAccent,
                     ),
-                  ),
-                ],
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!isTodayGroup) ...[
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'Read-only',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                          ),
+                        ],
+                        Text(
+                          formattedVisitDate,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Ticket Status',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF64748B),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      groupTicketStatus.isNotEmpty
+                          ? groupTicketStatus
+                          : _currentStatus,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+                const Divider(height: 18, color: Color(0xFFE2E8F0)),
+                ...entries.map((entry) {
+                  final index = entry.key;
+                  final payment = entry.value;
+                  final payType = (payment['paymentType'] ?? '').toString().trim();
+                  final payMethod =
+                      (payment['paymentMethod'] ?? '').toString().trim();
+                  final labelParts = <String>[
+                    if (payType.isNotEmpty) payType,
+                    if (payMethod.isNotEmpty) payMethod,
+                  ];
+                  final lineLabel = labelParts.join(' · ');
+                  final formattedAmt = _formatPaymentAmount(payment['amount']);
+                  final canModifyEntry = _canEditControls && isTodayGroup;
+
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            lineLabel,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              color: Color(0xFF334155),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '₹$formattedAmt',
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        if (canModifyEntry) ...[
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () => _editCurrentDatePayment(index),
+                            child: const Icon(
+                              Icons.edit_outlined,
+                              size: 17,
+                              color: Color(0xFF475569),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () {
+                              setState(() {
+                                _payments.removeAt(index);
+                                _recomputeTotalAmountFromPayments();
+                              });
+                            },
+                            child: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: Colors.redAccent,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }),
               ],
             ),
           );

@@ -133,6 +133,37 @@ void main() {
       expect(isCurrentActiveTicket({'isCancelled': true}), isFalse);
     });
 
+    test('sorts tickets by creation date descending across AMC, Service, and Product and handles missing or invalid dates safely', () {
+      final entries = <MapEntry<String, Map<String, dynamic>>>[
+        MapEntry('d1', {
+          'bookingId': 'S0009',
+          'createdAt': DateTime(2026, 12, 10, 9, 0),
+          'engineerStatus': 'Assigned',
+        }),
+        MapEntry('d2', {
+          'bookingId': 'P0001',
+          'timestamp': DateTime(2026, 12, 18, 15, 30),
+          'engineerStatus': 'In Progress',
+        }),
+        MapEntry('d3', {
+          'bookingId': 'AMC001',
+          'createdAt': '2026-12-19T11:00:00',
+          'engineerStatus': 'Assigned',
+        }),
+        MapEntry('d4', {
+          'bookingId': 'S0010',
+          'createdAt': 'invalid-date',
+          'engineerStatus': 'Assigned',
+        }),
+      ];
+
+      entries.sort((a, b) => compareTicketsCurrentFirst(a.value, a.key, b.value, b.key));
+      expect(
+        entries.map((e) => e.value['bookingId']).toList(),
+        ['AMC001', 'P0001', 'S0009', 'S0010'],
+      );
+    });
+
     test('ticketMatchesIdentifier matches across bookingId, ticketId, ticketNumber, and docId', () {
       final ticket = {'bookingId': 'S0042', 'ticketNumber': 'TN-42'};
       expect(ticketMatchesIdentifier(ticket, 'doc_99', 's0042'), isTrue);

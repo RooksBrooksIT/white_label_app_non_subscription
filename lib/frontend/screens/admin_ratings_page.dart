@@ -24,6 +24,17 @@ class _AdminRatingsPageState extends State<AdminRatingsPage> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
+  late final Stream<QuerySnapshot> _ratingsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _ratingsStream = FirestoreService.instance
+        .collection('ratings')
+        .orderBy('createdAt', descending: true)
+        .snapshots();
+  }
+
   @override
   void dispose() {
     _searchController.dispose();
@@ -78,10 +89,7 @@ class _AdminRatingsPageState extends State<AdminRatingsPage> {
       body: ResponsiveWrapper(
         maxWidth: 960,
         child: StreamBuilder<QuerySnapshot>(
-        stream: FirestoreService.instance
-            .collection('ratings')
-            .orderBy('createdAt', descending: true)
-            .snapshots(),
+        stream: _ratingsStream,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return Center(

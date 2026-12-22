@@ -760,6 +760,7 @@ class _CustomerHomePageState extends State<CustomerHomePage> {
             ],
           ),
           child: DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: value,
             decoration: InputDecoration(
               filled: true,
@@ -1025,36 +1026,38 @@ class _CustomerHomePageState extends State<CustomerHomePage> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
             ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Lottie.asset(
-                  'assets/success.json',
-                  width: 150,
-                  height: 150,
-                  repeat: false,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Details Submitted Successfully!',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18,
-                    color: Theme.of(context).primaryColor,
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Lottie.asset(
+                    'assets/success.json',
+                    width: 150,
+                    height: 150,
+                    repeat: false,
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Ticket ID: $ticketId',
-                  style: const TextStyle(color: Colors.grey),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Our team will contact you soon.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey),
-                ),
-              ],
+                  const SizedBox(height: 16),
+                  Text(
+                    'Details Submitted Successfully!',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                      color: Theme.of(context).primaryColor,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Ticket ID: $ticketId',
+                    style: const TextStyle(color: Colors.grey),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Our team will contact you soon.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                ],
+              ),
             ),
             actions: [
               TextButton(

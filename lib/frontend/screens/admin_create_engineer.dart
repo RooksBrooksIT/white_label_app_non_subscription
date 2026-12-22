@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'admin_dashboard.dart';
+import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 
@@ -60,12 +64,14 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
   final TextEditingController _searchController = TextEditingController();
   List<Map<String, dynamic>> _filteredEngineers = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+      _engineersSubscription;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _fetchEngineers();
+    _subscribeToEngineers();
   }
 
   void _loadForEdit(Map<String, dynamic> engineer) {
@@ -91,23 +97,29 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
     });
   }
 
+  void _applyFilterToEngineers(String query) {
+    final cleanQuery = query.trim().toLowerCase();
+    if (cleanQuery.isEmpty) {
+      _filteredEngineers = List<Map<String, dynamic>>.from(_engineers);
+    } else {
+      _filteredEngineers = _engineers
+          .where(
+            (engineer) =>
+                (engineer['Username'] ?? '').toString().toLowerCase().contains(
+                  cleanQuery,
+                ) ||
+                (engineer['Specialization'] ?? '')
+                    .toString()
+                    .toLowerCase()
+                    .contains(cleanQuery),
+          )
+          .toList();
+    }
+  }
+
   void _filterEngineers(String query) {
     setState(() {
-      if (query.isEmpty) {
-        _filteredEngineers = _engineers;
-      } else {
-        _filteredEngineers = _engineers
-            .where(
-              (engineer) =>
-                  (engineer['Username'] ?? '').toLowerCase().contains(
-                    query.toLowerCase(),
-                  ) ||
-                  (engineer['Specialization'] ?? '').toLowerCase().contains(
-                    query.toLowerCase(),
-                  ),
-            )
-            .toList();
-      }
+      _applyFilterToEngineers(query);
     });
   }
 
@@ -920,10 +932,16 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Row(
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
                                         children: [
                                           Text(
                                             engineer['Username'] ?? 'No Name',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
                                               fontSize: 16,
                                               fontWeight: FontWeight.w800,
@@ -931,7 +949,6 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                                               letterSpacing: -0.3,
                                             ),
                                           ),
-                                          const SizedBox(width: 8),
                                           Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 7,
@@ -947,6 +964,8 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                                             child: Text(
                                               engineer['Specialization'] ??
                                                   'Service Engineer',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.w800,
@@ -976,6 +995,46 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                             ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Builder(
+                                            builder: (_) {
+                                              final isActive =
+                                                  AuthStateService
+                                                      .isAccountActiveFromData(
+                                                        engineer,
+                                                      );
+                                              return Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: isActive
+                                                      ? const Color(0xFFDCFCE7)
+                                                      : const Color(0xFFFEE2E2),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  isActive
+                                                      ? 'Active'
+                                                      : 'Deactive',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: isActive
+                                                        ? const Color(
+                                                            0xFF15803D,
+                                                          )
+                                                        : const Color(
+                                                            0xFFDC2626,
+                                                          ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ],
                                       ),
@@ -1084,26 +1143,52 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    InkWell(
-                                      onTap: () =>
-                                          _deleteEngineer(engineer['id']),
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(8),
-                                        decoration: BoxDecoration(
-                                          color: errorColor.withValues(
-                                            alpha: 0.08,
+                                    Builder(
+                                      builder: (_) {
+                                        final isActive =
+                                            AuthStateService
+                                                .isAccountActiveFromData(
+                                                  engineer,
+                                                );
+                                        return InkWell(
+                                          onTap: () => _toggleEngineerStatus(
+                                            engineer['id']?.toString(),
+                                            (engineer['Username'] ?? 'Engineer')
+                                                .toString(),
+                                            (engineer['Email'] ?? '').toString(),
+                                            isActive,
                                           ),
                                           borderRadius: BorderRadius.circular(
                                             10,
                                           ),
-                                        ),
-                                        child: Icon(
-                                          Icons.delete_outline_rounded,
-                                          color: errorColor,
-                                          size: 18,
-                                        ),
-                                      ),
+                                          child: Tooltip(
+                                            message: isActive
+                                                ? 'Deactivate Account'
+                                                : 'Activate Account',
+                                            child: Container(
+                                              padding: const EdgeInsets.all(8),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    (isActive
+                                                            ? errorColor
+                                                            : successColor)
+                                                        .withValues(
+                                                          alpha: 0.08,
+                                                        ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                              ),
+                                              child: Icon(
+                                                LucideIcons.power,
+                                                color: isActive
+                                                    ? errorColor
+                                                    : successColor,
+                                                size: 18,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     ),
                                   ],
                                 ),
@@ -1120,40 +1205,67 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
     );
   }
 
-  Future<void> _fetchEngineers() async {
-    try {
-      final querySnapshot = await FirestoreService.instance
-          .collection('EngineerLogin')
-          .orderBy('createdAt', descending: true)
-          .get();
+  Map<String, dynamic> _mapEngineerDoc(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    return {
+      'id': id,
+      'Username': data['Username'],
+      'Email': data['Email'],
+      'Phone': data['Phone'],
+      'Specialization': data['Specialization'],
+      'Password': data['Password'],
+      'isActive': data['isActive'] ?? true,
+      'status': data['status'] ?? 'Active',
+    };
+  }
 
-      setState(() {
-        _engineers = querySnapshot.docs.map((doc) {
-          final data = doc.data();
-          return {
-            'id': doc.id,
-            'Username': data['Username'],
-            'Email': data['Email'],
-            'Phone': data['Phone'],
-            'Specialization': data['Specialization'],
-            'Password': data['Password'],
-          };
-        }).toList();
-        _filteredEngineers = _engineers;
-      });
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to fetch engineers: ${error.toString()}'),
-            backgroundColor: errorColor,
-          ),
+  void _subscribeToEngineers() {
+    _engineersSubscription?.cancel();
+    _engineersSubscription = FirestoreService.instance
+        .collection('EngineerLogin')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .listen(
+          (querySnapshot) {
+            if (!mounted) return;
+            setState(() {
+              _engineers = querySnapshot.docs
+                  .map((doc) => _mapEngineerDoc(doc.id, doc.data()))
+                  .toList();
+              _applyFilterToEngineers(_searchController.text);
+            });
+          },
+          onError: (error) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Failed to fetch engineers: ${error.toString()}'),
+                  backgroundColor: errorColor,
+                ),
+              );
+            }
+          },
         );
+  }
+
+  void _upsertLocalEngineer(Map<String, dynamic> updatedEngineer) {
+    if (!mounted) return;
+    final id = updatedEngineer['id'];
+    setState(() {
+      final idx = _engineers.indexWhere((e) => e['id'] == id);
+      if (idx >= 0) {
+        _engineers[idx] = {..._engineers[idx], ...updatedEngineer};
+      } else {
+        _engineers.insert(0, updatedEngineer);
       }
-    }
+      _applyFilterToEngineers(_searchController.text);
+    });
   }
 
   Future<void> _addEngineer() async {
+    if (_isLoading) return;
     if (_formKey.currentState!.validate()) {
       setState(() {
         _isLoading = true;
@@ -1172,13 +1284,15 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
               .replaceAll(RegExp(r'\s+'), '')
               .trim()
               .toLowerCase();
+          final cleanPhone = _phoneController.text.trim();
+          final cleanSpec = _specializationController.text.trim();
 
           // Update existing
           final data = {
             'Username': cleanUsername,
             'Email': cleanEmail,
-            'Phone': _phoneController.text.trim(),
-            'Specialization': _specializationController.text.trim(),
+            'Phone': cleanPhone,
+            'Specialization': cleanSpec,
             'updatedAt': FieldValue.serverTimestamp(),
           };
 
@@ -1186,8 +1300,20 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
             data['Password'] = _passwordController.text;
           }
 
-          await collection.doc(_editingEngineerId).update(data);
+          final editId = _editingEngineerId!;
+          await collection.doc(editId).update(data);
 
+          _upsertLocalEngineer({
+            'id': editId,
+            'Username': cleanUsername,
+            'Email': cleanEmail,
+            'Phone': cleanPhone,
+            'Specialization': cleanSpec,
+            if (_passwordController.text.isNotEmpty)
+              'Password': _passwordController.text,
+          });
+
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Text('Engineer updated successfully!'),
@@ -1195,13 +1321,62 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
             ),
           );
         } else {
-          // Create new logic
+          final cleanUsername = _usernameController.text
+              .replaceAll(RegExp(r'\s+'), '')
+              .trim();
+          final cleanEmail = _emailController.text
+              .replaceAll(RegExp(r'\s+'), '')
+              .trim()
+              .toLowerCase();
+          final cleanPhone = _phoneController.text.trim();
+          final cleanSpec = _specializationController.text.trim();
 
-          // Check subscription limits
+          // Fast local duplicate check before hitting network
+          if (_engineers.any(
+            (e) =>
+                (e['Username'] ?? '').toString().toLowerCase() ==
+                cleanUsername.toLowerCase(),
+          )) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Username already exists'),
+                  backgroundColor: Colors.orange,
+                ),
+              );
+            }
+            return;
+          }
+
+          // Run subscription limit check & username uniqueness check in parallel
           final tenantId = ThemeService.instance.databaseName;
           final appId = ThemeService.instance.appName;
-          final actualAppId = await FirestoreService.instance
-              .getActiveSubscriptionAppId(tenantId: tenantId, appId: appId);
+          final results = await Future.wait([
+            FirestoreService.instance.getActiveSubscriptionAppId(
+              tenantId: tenantId,
+              appId: appId,
+            ),
+            collection
+                .where('Username', isEqualTo: cleanUsername)
+                .limit(1)
+                .get(),
+          ]);
+
+          final actualAppId = results[0] as String;
+          final existingUserQuery =
+              results[1] as QuerySnapshot<Map<String, dynamic>>;
+
+          if (existingUserQuery.docs.isNotEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Username already exists'),
+                  backgroundColor: Colors.orange,
+                ),
+              );
+            }
+            return;
+          }
 
           final subSnapshot = await FirestoreService.instance
               .subscriptionsRef(tenantId: tenantId, appId: actualAppId)
@@ -1224,36 +1399,8 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                   ),
                 );
               }
-              setState(() {
-                _isLoading = false;
-              });
               return;
             }
-          }
-
-          final cleanUsername = _usernameController.text
-              .replaceAll(RegExp(r'\s+'), '')
-              .trim();
-          final cleanEmail = _emailController.text
-              .replaceAll(RegExp(r'\s+'), '')
-              .trim()
-              .toLowerCase();
-
-          final existingUserQuery = await collection
-              .where('Username', isEqualTo: cleanUsername)
-              .get();
-
-          if (existingUserQuery.docs.isNotEmpty) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Username already exists'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-            setState(() {
-              _isLoading = false;
-            });
-            return;
           }
 
           final now = DateTime.now();
@@ -1265,11 +1412,25 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
             'Username': cleanUsername,
             'Password': _passwordController.text,
             'Email': cleanEmail,
-            'Phone': _phoneController.text.trim(),
-            'Specialization': _specializationController.text.trim(),
+            'Phone': cleanPhone,
+            'Specialization': cleanSpec,
+            'isActive': true,
+            'status': 'Active',
             'createdAt': FieldValue.serverTimestamp(),
           });
 
+          _upsertLocalEngineer({
+            'id': docId,
+            'Username': cleanUsername,
+            'Password': _passwordController.text,
+            'Email': cleanEmail,
+            'Phone': cleanPhone,
+            'Specialization': cleanSpec,
+            'isActive': true,
+            'status': 'Active',
+          });
+
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Text('Engineer created successfully!'),
@@ -1279,31 +1440,43 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
         }
 
         _isEditing ? _cancelEdit() : _clearForm();
-        _fetchEngineers();
       } catch (error) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Operation failed: ${error.toString()}'),
-            backgroundColor: errorColor,
-          ),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Operation failed: ${error.toString()}'),
+              backgroundColor: errorColor,
+            ),
+          );
+        }
       } finally {
-        setState(() {
-          _isLoading = false;
-        });
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+          });
+        }
       }
     }
   }
 
-  Future<void> _deleteEngineer(String? id) async {
+  Future<void> _toggleEngineerStatus(
+    String? id,
+    String username,
+    String email,
+    bool currentlyActive,
+  ) async {
     if (id == null) return;
+    final nextActive = !currentlyActive;
+    final actionLabel = nextActive ? 'Activate' : 'Deactivate';
 
-    bool confirmDelete = await showDialog(
+    final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: Text('Confirm Delete', style: TextStyle(color: textColor)),
+        title: Text('$actionLabel Account', style: TextStyle(color: textColor)),
         content: Text(
-          'Are you sure you want to delete this engineer?',
+          nextActive
+              ? 'Are you sure you want to activate $username\'s account? They will be able to log in again.'
+              : 'Are you sure you want to deactivate $username\'s account? They will not be able to log in, while all existing tickets, attendance, and history will be preserved.',
           style: TextStyle(color: textLightColor),
         ),
         backgroundColor: cardColor,
@@ -1312,33 +1485,53 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
             onPressed: () => Navigator.of(context).pop(false),
             child: Text('Cancel', style: TextStyle(color: textLightColor)),
           ),
-          TextButton(
+          ElevatedButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: Text('Delete', style: TextStyle(color: errorColor)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: nextActive ? successColor : errorColor,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(actionLabel),
           ),
         ],
       ),
     );
 
-    if (confirmDelete) {
+    if (confirmed == true) {
       try {
-        await FirestoreService.instance
-            .collection('EngineerLogin')
-            .doc(id)
-            .delete();
+        await Future.wait([
+          FirestoreService.instance.collection('EngineerLogin').doc(id).set({
+            'isActive': nextActive,
+            'status': nextActive ? 'Active' : 'Deactivated',
+            'statusUpdatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true)),
+          AuthStateService.instance.syncUserAccountActiveStatus(
+            tenantId: ThemeService.instance.databaseName,
+            email: email,
+            isActive: nextActive,
+          ),
+        ]);
 
+        _upsertLocalEngineer({
+          'id': id,
+          'isActive': nextActive,
+          'status': nextActive ? 'Active' : 'Deactivated',
+        });
+
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Engineer deleted successfully'),
-            backgroundColor: successColor,
+            content: Text(
+              'Engineer ${nextActive ? 'activated' : 'deactivated'} successfully',
+            ),
+            backgroundColor: nextActive ? successColor : errorColor,
           ),
         );
-
-        _fetchEngineers();
       } catch (error) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to delete engineer: ${error.toString()}'),
+            content: Text('Failed to update engineer status: ${error.toString()}'),
             backgroundColor: errorColor,
           ),
         );
@@ -1363,6 +1556,7 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
   @override
   void dispose() {
+    _engineersSubscription?.cancel();
     _usernameController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();

@@ -74,15 +74,17 @@ class _EngineerAttendanceScreenState extends State<EngineerAttendanceScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Mark Absent'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Please provide a reason for your absence:'),
-            TextField(
-              controller: reasonController,
-              decoration: const InputDecoration(hintText: 'Reason (Required)'),
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Please provide a reason for your absence:'),
+              TextField(
+                controller: reasonController,
+                decoration: const InputDecoration(hintText: 'Reason (Required)'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(

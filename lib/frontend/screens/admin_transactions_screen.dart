@@ -21,6 +21,18 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
   // ── State ─────────────────────────────────────
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  late final Stream<QuerySnapshot> _subscriptionsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscriptionsStream = FirestoreService.instance
+        .subscriptionsRef(
+          tenantId: ThemeService.instance.databaseName,
+          appId: ThemeService.instance.appName,
+        )
+        .snapshots();
+  }
 
   @override
   void dispose() {
@@ -87,7 +99,7 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
                 ),
               ),
         title: const Text(
-          'Subscription Management',
+          'Subscription History',
           style: TextStyle(
             color: Color(0xFF0F172A),
             fontWeight: FontWeight.w800,
@@ -176,12 +188,7 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
           // ── Subscriptions List Stream ──────────────
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
-              stream: FirestoreService.instance
-                  .subscriptionsRef(
-                    tenantId: tenantId,
-                    appId: appId,
-                  )
-                  .snapshots(),
+              stream: _subscriptionsStream,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return _buildErrorView(snapshot.error.toString());
@@ -237,7 +244,11 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
                   itemBuilder: (context, index) {
                     final doc = filteredDocs[index];
                     final data = doc.data() as Map<String, dynamic>;
-                    return _buildSubscriptionCard(data, doc.id);
+                    return _buildSubscriptionCard(
+                      data,
+                      doc.id,
+                      initiallyExpanded: index == 0,
+                    );
                   },
                 );
               },
@@ -250,7 +261,11 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
   }
 
   // ── Customer-friendly Subscription Card ────────
-  Widget _buildSubscriptionCard(Map<String, dynamic> data, String docId) {
+  Widget _buildSubscriptionCard(
+    Map<String, dynamic> data,
+    String docId, {
+    bool initiallyExpanded = false,
+  }) {
     final planName = data['planName'] ?? 'Standard Plan';
     final price = double.tryParse(data['price']?.toString() ?? '0') ?? 0;
     final status = (data['status'] ?? 'active').toString();
@@ -335,6 +350,7 @@ class _AdminTransactionsScreenState extends State<AdminTransactionsScreen> {
         child: Theme(
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: ExpansionTile(
+          initiallyExpanded: initiallyExpanded,
           tilePadding:
               const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           childrenPadding:

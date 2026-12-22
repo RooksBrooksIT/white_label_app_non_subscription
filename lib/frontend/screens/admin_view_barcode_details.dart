@@ -8,7 +8,9 @@ import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 import '../../utils/responsive_wrapper.dart';
 
 class AdminViewBarcodeDetails extends StatefulWidget {
-  const AdminViewBarcodeDetails({super.key});
+  final String? initialBarcode;
+
+  const AdminViewBarcodeDetails({super.key, this.initialBarcode});
 
   @override
   State<AdminViewBarcodeDetails> createState() =>
@@ -37,6 +39,10 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
   @override
   void initState() {
     super.initState();
+    final initial = widget.initialBarcode?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _searchController.text = initial;
+    }
     _fetchBarcodeData();
     _searchController.addListener(_filterData);
   }
@@ -104,10 +110,22 @@ class _AdminViewBarcodeDetailsState extends State<AdminViewBarcodeDetails> {
           d['formattedWarrantyEnd'] = _formatDate(d['warrantyEndDate']);
           return d;
         }).toList();
-        _filteredData = _barcodeData;
-        _currentPage = 1;
         _isLoading = false;
       });
+      _filterData();
+      if (widget.initialBarcode != null &&
+          widget.initialBarcode!.trim().isNotEmpty &&
+          _filteredData.isNotEmpty &&
+          mounted) {
+        setState(() {
+          for (final item in _filteredData) {
+            final docId = (item['documentId'] ?? '').toString();
+            if (docId.isNotEmpty) {
+              _expandedItems.add(docId);
+            }
+          }
+        });
+      }
     } catch (e) {
       setState(() => _isLoading = false);
       _snack('Error fetching data: $e', isError: true);

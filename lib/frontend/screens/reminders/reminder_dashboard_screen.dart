@@ -16,7 +16,7 @@ enum _ReminderSortOption {
   titleAsc,
 }
 
-enum ReminderDashboardTab { upcoming, completed }
+enum ReminderDashboardTab { upcoming, rescheduled, completed }
 
 class ReminderPaginationSlice {
   final int currentPage;
@@ -52,6 +52,39 @@ ReminderPaginationSlice computeReminderPagination({
   );
 }
 
+/// Returns true when [r] was rescheduled from Reminder Details.
+bool isRescheduledReminder(ReminderRecord r) {
+  if (r.rawStatus.trim().toLowerCase() == 'rescheduled') return true;
+  if (r.reminderSchedules.any(
+    (s) => s.label.trim().toLowerCase().contains('rescheduled'),
+  )) {
+    return true;
+  }
+  if (r.notes.toLowerCase().contains('[rescheduled ')) {
+    return true;
+  }
+  return false;
+}
+
+/// Returns true when [r] is active/non-terminal and its renewal/expiry [dueDate]
+/// falls within one calendar month from [now] (inclusive of today).
+bool isRenewalDueWithinOneMonth(ReminderRecord r, {DateTime? now}) {
+  final parsedRaw = ReminderStatusExt.fromWire(r.rawStatus);
+  if (parsedRaw.isTerminal) return false;
+
+  final refNow = now ?? DateTime.now();
+  final todayStart = DateTime(refNow.year, refNow.month, refNow.day);
+  final nextMonth = refNow.month == 12 ? 1 : refNow.month + 1;
+  final nextMonthYear = refNow.month == 12 ? refNow.year + 1 : refNow.year;
+  final daysInNextMonth = DateTime(nextMonthYear, nextMonth + 1, 0).day;
+  final clampedDay =
+      refNow.day > daysInNextMonth ? daysInNextMonth : refNow.day;
+  final oneMonthLaterDay = DateTime(nextMonthYear, nextMonth, clampedDay);
+  final dueDay = DateTime(r.dueDate.year, r.dueDate.month, r.dueDate.day);
+
+  return !dueDay.isBefore(todayStart) && !dueDay.isAfter(oneMonthLaterDay);
+}
+
 /// Classifies whether [r] belongs to the requested dashboard [tab] based on
 /// its actual status and due/notification schedule.
 bool matchesReminderDashboardTab(
@@ -67,11 +100,16 @@ bool matchesReminderDashboardTab(
     (s) => s.status == 'pending' && !s.scheduledAt.isBefore(refNow),
   );
   final isUpcoming = !parsedRaw.isTerminal && (dueNotExpired || hasFuturePendingAlert);
+  final isRescheduled = isRescheduledReminder(r);
 
-  if (tab == ReminderDashboardTab.completed) {
-    return !isUpcoming;
+  switch (tab) {
+    case ReminderDashboardTab.upcoming:
+      return isUpcoming && !isRescheduled;
+    case ReminderDashboardTab.rescheduled:
+      return isUpcoming && isRescheduled;
+    case ReminderDashboardTab.completed:
+      return !isUpcoming;
   }
-  return isUpcoming;
 }
 
 class ReminderDashboardScreen extends StatelessWidget {
@@ -125,15 +163,24 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(_onTabChanged);
+  }
+
+  ReminderDashboardTab _tabFromIndex(int index) {
+    switch (index) {
+      case 0:
+        return ReminderDashboardTab.upcoming;
+      case 1:
+        return ReminderDashboardTab.rescheduled;
+      default:
+        return ReminderDashboardTab.completed;
+    }
   }
 
   void _onTabChanged() {
     if (_tabController.indexIsChanging) return;
-    final nextTab = _tabController.index == 0
-        ? ReminderDashboardTab.upcoming
-        : ReminderDashboardTab.completed;
+    final nextTab = _tabFromIndex(_tabController.index);
     if (nextTab != _activeTab) {
       setState(() {
         _activeTab = nextTab;
@@ -376,6 +423,15 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                   ),
                 )
                 .length;
+            final rescheduledCount = all
+                .where(
+                  (r) => matchesReminderDashboardTab(
+                    r,
+                    ReminderDashboardTab.rescheduled,
+                    now: now,
+                  ),
+                )
+                .length;
             final completedCount = all
                 .where(
                   (r) => matchesReminderDashboardTab(
@@ -476,10 +532,11 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                         ),
                         const SizedBox(height: 10),
 
-                        // Dedicated Upcoming & Completed Status Tabs
+                        // Dedicated Upcoming, Rescheduled & Completed Status Tabs
                         _buildStatusTabs(
                           primaryColor,
                           upcomingCount: upcomingCount,
+                          rescheduledCount: rescheduledCount,
                           completedCount: completedCount,
                         ),
                         const SizedBox(height: 10),
@@ -517,7 +574,10 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                             Icon(
                               _activeTab == ReminderDashboardTab.completed
                                   ? Icons.task_alt_rounded
-                                  : Icons.notifications_none_rounded,
+                                  : (_activeTab ==
+                                            ReminderDashboardTab.rescheduled
+                                        ? Icons.event_repeat_rounded
+                                        : Icons.notifications_none_rounded),
                               size: 52,
                               color: const Color(0xFF94A3B8),
                             ),
@@ -525,9 +585,14 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                             Text(
                               hasActiveFilters
                                   ? 'No reminders match your filters'
-                                  : (_activeTab == ReminderDashboardTab.completed
+                                  : (_activeTab ==
+                                            ReminderDashboardTab.completed
                                         ? 'No completed reminders yet'
-                                        : 'No upcoming reminders scheduled'),
+                                        : (_activeTab ==
+                                                  ReminderDashboardTab
+                                                      .rescheduled
+                                              ? 'No rescheduled reminders'
+                                              : 'No upcoming reminders scheduled')),
                               style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
@@ -538,9 +603,14 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
                             Text(
                               hasActiveFilters
                                   ? 'Try adjusting your search or filter criteria.'
-                                  : (_activeTab == ReminderDashboardTab.completed
+                                  : (_activeTab ==
+                                            ReminderDashboardTab.completed
                                         ? 'Reminders marked as completed will appear here.'
-                                        : 'Tap "Create Reminder" to schedule software, AMC, service, license, certificate, or maintenance alerts.'),
+                                        : (_activeTab ==
+                                                  ReminderDashboardTab
+                                                      .rescheduled
+                                              ? 'Reminders rescheduled from Reminder Details will appear here.'
+                                              : 'Tap "Create Reminder" to schedule software, AMC, service, license, certificate, or maintenance alerts.')),
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 fontSize: 13,
@@ -677,6 +747,7 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
   Widget _buildStatusTabs(
     Color primaryColor, {
     required int upcomingCount,
+    required int rescheduledCount,
     required int completedCount,
   }) {
     return Container(
@@ -688,10 +759,9 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
       ),
       child: TabBar(
         controller: _tabController,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         onTap: (index) {
-          final nextTab = index == 0
-              ? ReminderDashboardTab.upcoming
-              : ReminderDashboardTab.completed;
+          final nextTab = _tabFromIndex(index);
           if (nextTab != _activeTab) {
             setState(() {
               _activeTab = nextTab;
@@ -709,34 +779,54 @@ class _ReminderDashboardContentState extends State<_ReminderDashboardContent>
         labelColor: Colors.white,
         unselectedLabelColor: const Color(0xFF475569),
         labelStyle: const TextStyle(
-          fontSize: 13.5,
+          fontSize: 12.5,
           fontWeight: FontWeight.w700,
         ),
         unselectedLabelStyle: const TextStyle(
-          fontSize: 13.5,
+          fontSize: 12.5,
           fontWeight: FontWeight.w600,
         ),
         tabs: [
           Tab(
             height: 40,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.schedule_rounded, size: 17),
-                const SizedBox(width: 6),
-                Text('Upcoming ($upcomingCount)'),
-              ],
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.schedule_rounded, size: 15),
+                  const SizedBox(width: 4),
+                  Text('Upcoming ($upcomingCount)'),
+                ],
+              ),
             ),
           ),
           Tab(
             height: 40,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.check_circle_outline_rounded, size: 17),
-                const SizedBox(width: 6),
-                Text('Completed ($completedCount)'),
-              ],
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.event_repeat_rounded, size: 15),
+                  const SizedBox(width: 4),
+                  Text('Rescheduled ($rescheduledCount)'),
+                ],
+              ),
+            ),
+          ),
+          Tab(
+            height: 40,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.check_circle_outline_rounded, size: 15),
+                  const SizedBox(width: 4),
+                  Text('Completed ($completedCount)'),
+                ],
+              ),
             ),
           ),
         ],
@@ -1215,16 +1305,20 @@ class _ReminderListCard extends StatelessWidget {
     final catColor = catMeta?.color ?? const Color(0xFF4F46E5);
     final nextAlert = reminder.nextPendingScheduleAt;
     final isCompleted = status == ReminderStatus.completed;
+    final isRenewalSoon = isRenewalDueWithinOneMonth(reminder);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isRenewalSoon ? const Color(0xFFFFFBEB) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: status == ReminderStatus.dueSoon
-              ? status.color.withValues(alpha: 0.45)
-              : const Color(0xFFE2E8F0),
+          color: isRenewalSoon
+              ? const Color(0xFFF59E0B).withValues(alpha: 0.7)
+              : (status == ReminderStatus.dueSoon
+                    ? status.color.withValues(alpha: 0.45)
+                    : const Color(0xFFE2E8F0)),
+          width: isRenewalSoon ? 1.4 : 1.0,
         ),
         boxShadow: [
           BoxShadow(
@@ -1300,13 +1394,50 @@ class _ReminderListCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
+              if (isRenewalSoon) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 14,
+                        color: Color(0xFFD97706),
+                      ),
+                      SizedBox(width: 5),
+                      Text(
+                        'Renewal Due Soon',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFFB45309),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 7,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
+                  color: isRenewalSoon
+                      ? const Color(0xFFFEF3C7).withValues(alpha: 0.45)
+                      : const Color(0xFFF8FAFC),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(

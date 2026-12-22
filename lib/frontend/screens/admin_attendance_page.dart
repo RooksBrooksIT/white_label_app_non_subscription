@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:subscription_rooks_app/backend/attendance_backend.dart';
+import 'package:subscription_rooks_app/services/attendance_alert_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_attendance_reports.dart';
 import 'package:intl/intl.dart';
 
@@ -125,6 +126,9 @@ class _AdminAttendancePageState extends State<AdminAttendancePage>
         date: _selectedDate,
         shift: _selectedShift,
         assignedBy: 'Admin',
+      );
+      await AttendanceAlertService.instance.markAttendanceCompleted(
+        date: _selectedDate,
       );
 
       if (mounted) {

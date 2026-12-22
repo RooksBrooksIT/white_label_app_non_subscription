@@ -568,19 +568,43 @@ class _RefundPageState extends State<RefundPage>
   }
 }
 
-class _PaymentsTab extends StatelessWidget {
+class _PaymentsTab extends StatefulWidget {
   final String? uid;
   final Future<void> Function(Map<String, dynamic>, String) onRequestRefund;
 
   const _PaymentsTab({required this.uid, required this.onRequestRefund});
 
   @override
+  State<_PaymentsTab> createState() => _PaymentsTabState();
+}
+
+class _PaymentsTabState extends State<_PaymentsTab> {
+  late Stream<QuerySnapshot> _paymentsStream;
+
+  Stream<QuerySnapshot> _buildStream() => FirebaseFirestore.instance
+      .collection('payments')
+      .where('uid', isEqualTo: widget.uid)
+      .snapshots();
+
+  @override
+  void initState() {
+    super.initState();
+    _paymentsStream = _buildStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PaymentsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid) {
+      _paymentsStream = _buildStream();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final onRequestRefund = widget.onRequestRefund;
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('payments')
-          .where('uid', isEqualTo: uid)
-          .snapshots(),
+      stream: _paymentsStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(child: Text('Error: ${snapshot.error}'));
@@ -800,18 +824,41 @@ class _PaymentCard extends StatelessWidget {
   }
 }
 
-class _RefundRequestsTab extends StatelessWidget {
+class _RefundRequestsTab extends StatefulWidget {
   final String? uid;
 
   const _RefundRequestsTab({required this.uid});
 
   @override
+  State<_RefundRequestsTab> createState() => _RefundRequestsTabState();
+}
+
+class _RefundRequestsTabState extends State<_RefundRequestsTab> {
+  late Stream<QuerySnapshot> _refundRequestsStream;
+
+  Stream<QuerySnapshot> _buildStream() => FirebaseFirestore.instance
+      .collection('refund_requests')
+      .where('uid', isEqualTo: widget.uid)
+      .snapshots();
+
+  @override
+  void initState() {
+    super.initState();
+    _refundRequestsStream = _buildStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RefundRequestsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.uid != widget.uid) {
+      _refundRequestsStream = _buildStream();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('refund_requests')
-          .where('uid', isEqualTo: uid)
-          .snapshots(),
+      stream: _refundRequestsStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(child: Text('Error: ${snapshot.error}'));

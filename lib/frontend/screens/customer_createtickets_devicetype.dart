@@ -583,7 +583,10 @@ class _CustomerDeviceTypeState extends State<CustomerDeviceType> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             title,
@@ -594,7 +597,6 @@ class _CustomerDeviceTypeState extends State<CustomerDeviceType> {
                               letterSpacing: -0.4,
                             ),
                           ),
-                          const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 7,

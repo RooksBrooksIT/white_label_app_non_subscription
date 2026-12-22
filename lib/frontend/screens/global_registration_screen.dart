@@ -166,6 +166,7 @@ class _GlobalRegistrationScreenState extends State<GlobalRegistrationScreen> {
                     border: Border.all(color: Colors.grey[200]!),
                   ),
                   child: DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: _selectedRole,
                     decoration: const InputDecoration(
                       labelText: 'I am a:',

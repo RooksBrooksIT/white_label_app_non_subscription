@@ -21,30 +21,30 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
-  // Initialize App Check
-  try {
-    await FirebaseAppCheck.instance.activate(
-      androidProvider: AndroidProvider.debug,
-      appleProvider: AppleProvider.debug,
-    );
-    debugPrint('Firebase App Check initialized');
-  } catch (e) {
-    debugPrint('Firebase App Check initialization failed: $e');
-  }
-
   // Set up background message handler (mobile only)
   if (!kIsWeb) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   }
 
-  // Initialize Notification Service
-  await NotificationService.instance.initialize();
-
-  // Initialize Auth
-  await AuthStateService.instance.init();
-
-  // Initialize Theme
-  await ThemeService.instance.init();
+  // Run independent startup initializations in parallel for faster cold start
+  await Future.wait([
+    // Initialize App Check
+    FirebaseAppCheck.instance
+        .activate(
+          androidProvider: AndroidProvider.debug,
+          appleProvider: AppleProvider.debug,
+        )
+        .then((_) => debugPrint('Firebase App Check initialized'))
+        .catchError((e) {
+          debugPrint('Firebase App Check initialization failed: $e');
+        }),
+    // Initialize Notification Service
+    NotificationService.instance.initialize(),
+    // Initialize Auth
+    AuthStateService.instance.init(),
+    // Initialize Theme
+    ThemeService.instance.init(),
+  ]);
 
   // Pre-initialize and warm up branding logo cache for instant Admin Dashboard display (mobile only)
   if (!kIsWeb) {

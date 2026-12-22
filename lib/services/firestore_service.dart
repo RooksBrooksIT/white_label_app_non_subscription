@@ -38,21 +38,22 @@ class FirestoreService {
       final rootSnap = await _db.collection(tenantId).limit(1).get();
       if (rootSnap.docs.isNotEmpty) return true;
 
-      // 2. Check global user directory
-      final globalSnap = await _db
-          .collection('global_user_directory')
-          .where('tenantId', isEqualTo: tenantId)
-          .limit(1)
-          .get();
-      if (globalSnap.docs.isNotEmpty) return true;
-
-      // 3. Check admin collectionGroup
-      final adminSnap = await _db
-          .collectionGroup('admin')
-          .where('tenantId', isEqualTo: tenantId)
-          .limit(1)
-          .get();
-      if (adminSnap.docs.isNotEmpty) return true;
+      // 2 & 3. Check global user directory and admin collectionGroup in parallel
+      final results = await Future.wait([
+        _db
+            .collection('global_user_directory')
+            .where('tenantId', isEqualTo: tenantId)
+            .limit(1)
+            .get(),
+        _db
+            .collectionGroup('admin')
+            .where('tenantId', isEqualTo: tenantId)
+            .limit(1)
+            .get(),
+      ]);
+      if (results[0].docs.isNotEmpty || results[1].docs.isNotEmpty) {
+        return true;
+      }
 
       return false;
     } catch (e) {
@@ -265,18 +266,19 @@ class FirestoreService {
           }
         }
 
+        // Pre-compute sort keys once per document to avoid O(N log N) doc.data() casts during sort
+        final sortKeys = <String, String>{};
+        for (final doc in combinedMap.values) {
+          final data = doc.data() as Map<String, dynamic>? ?? {};
+          sortKeys[doc.reference.path] =
+              data['bookingId']?.toString() ??
+              data['ticketId']?.toString() ??
+              doc.id;
+        }
         final result = combinedMap.values.toList();
         result.sort((a, b) {
-          final dataA = a.data() as Map<String, dynamic>? ?? {};
-          final dataB = b.data() as Map<String, dynamic>? ?? {};
-          final keyA =
-              dataA['bookingId']?.toString() ??
-              dataA['ticketId']?.toString() ??
-              a.id;
-          final keyB =
-              dataB['bookingId']?.toString() ??
-              dataB['ticketId']?.toString() ??
-              b.id;
+          final keyA = sortKeys[a.reference.path] ?? a.id;
+          final keyB = sortKeys[b.reference.path] ?? b.id;
           return keyB.compareTo(keyA); // Descending (e.g. T002, T001)
         });
 
@@ -328,17 +330,17 @@ class FirestoreService {
       },
     };
 
-    // 1. Local tenant mapping (for tenant-specific user management)
-    await collection(
-      'users',
-      tenantId: tenantId,
-    ).doc(uid).set(data, SetOptions(merge: true));
-
-    // 2. Global lookup (for routing during login)
-    await _db.collection('global_user_directory').doc(uid).set({
-      ...data,
-      'appName': appName ?? 'data',
-    }, SetOptions(merge: true));
+    // Write local tenant mapping and global lookup in parallel
+    await Future.wait([
+      collection(
+        'users',
+        tenantId: tenantId,
+      ).doc(uid).set(data, SetOptions(merge: true)),
+      _db.collection('global_user_directory').doc(uid).set({
+        ...data,
+        'appName': appName ?? 'data',
+      }, SetOptions(merge: true)),
+    ]);
   }
 
   Future<String?> getUserTenantAssociation(String uid) async {
@@ -544,16 +546,18 @@ class FirestoreService {
 
         final expiryDate = _getExpiryDate(data);
         if (expiryDate == null || DateTime.now().toUtc().isAfter(expiryDate)) {
-          // Subscription has expired — mark as expired and deactivate user
-          await subscriptionsRef(
-            tenantId: tenantId,
-            appId: appId,
-          ).doc(uid).update({'status': 'expired'});
-          await setUserActiveStatus(
-            uid: uid,
-            tenantId: tenantId,
-            active: false,
-          );
+          // Subscription has expired — mark as expired and deactivate user in parallel
+          await Future.wait([
+            subscriptionsRef(
+              tenantId: tenantId,
+              appId: appId,
+            ).doc(uid).update({'status': 'expired'}),
+            setUserActiveStatus(
+              uid: uid,
+              tenantId: tenantId,
+              active: false,
+            ),
+          ]);
           return false;
         }
         return true;
@@ -578,12 +582,14 @@ class FirestoreService {
         final expiryDate = _getExpiryDate(data);
         if (expiryDate == null || DateTime.now().toUtc().isAfter(expiryDate)) {
           // Found an active doc but it's expired -> Update status to expired
-          await doc.reference.update({'status': 'expired'});
-          await setUserActiveStatus(
-            uid: doc.id,
-            tenantId: tenantId,
-            active: false,
-          );
+          await Future.wait([
+            doc.reference.update({'status': 'expired'}),
+            setUserActiveStatus(
+              uid: doc.id,
+              tenantId: tenantId,
+              active: false,
+            ),
+          ]);
           return false;
         }
         return true;
@@ -600,12 +606,14 @@ class FirestoreService {
         final expiryDate = _getExpiryDate(data);
         if (expiryDate != null && DateTime.now().toUtc().isBefore(expiryDate)) {
           // Auto-heal status to active
-          await doc.reference.update({'status': 'active'});
-          await setUserActiveStatus(
-            uid: doc.id,
-            tenantId: tenantId,
-            active: true,
-          );
+          await Future.wait([
+            doc.reference.update({'status': 'active'}),
+            setUserActiveStatus(
+              uid: doc.id,
+              tenantId: tenantId,
+              active: true,
+            ),
+          ]);
           return true;
         }
       }
@@ -769,6 +777,18 @@ class FirestoreService {
       tenantId: tenantId,
       appId: appId,
     ).set({...brandingData, 'updatedAt': FieldValue.serverTimestamp()});
+  }
+
+  /// Clears only the branding `logoUrl` field for [tenantId] while preserving
+  /// all other branding settings (appName, colors, fontFamily, etc.).
+  Future<void> clearAppLogo({
+    required String tenantId,
+    String? appId,
+  }) async {
+    await brandingDoc(tenantId: tenantId, appId: appId).set({
+      'logoUrl': null,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
   }
 
   // Fetch and apply branding configuration for a tenant
@@ -1026,10 +1046,10 @@ class FirestoreService {
         },
       };
 
-      await docRef.set(data);
+      final effectiveTenant = tenantId ?? ThemeService.instance.databaseName;
+      final writes = <Future<void>>[docRef.set(data)];
 
       // 2. Mirror to tenant-specific payment_logs subcollection.
-      final effectiveTenant = tenantId ?? ThemeService.instance.databaseName;
       if (effectiveTenant.isNotEmpty) {
         final userLogData = <String, dynamic>{
           'logDocId': logDocId,
@@ -1055,13 +1075,17 @@ class FirestoreService {
           'createdAt': FieldValue.serverTimestamp(),
         };
 
-        await _db
-            .collection(effectiveTenant)
-            .doc('data')
-            .collection('payment_logs')
-            .doc(logDocId)
-            .set(userLogData);
+        writes.add(
+          _db
+              .collection(effectiveTenant)
+              .doc('data')
+              .collection('payment_logs')
+              .doc(logDocId)
+              .set(userLogData),
+        );
       }
+
+      await Future.wait(writes);
     } catch (e) {
       debugPrint('Error logging payment transaction ($logDocId): $e');
     }

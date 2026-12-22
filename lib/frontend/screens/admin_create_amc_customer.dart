@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
@@ -350,27 +352,73 @@ class _AMCCreatePageState extends State<AMCCreatePage>
     return null;
   }
 
-  Future<void> _deleteAccount(String docId, String userName) async {
-    final bool? shouldDelete = await showDialog(
+  Future<void> _toggleAccountStatus(
+    String docId,
+    String userName,
+    String email,
+    bool currentlyActive,
+  ) async {
+    final nextActive = !currentlyActive;
+    final actionLabel = nextActive ? 'Activate' : 'Deactivate';
+    final bool? confirmed = await showDialog<bool>(
       context: context,
-      builder: (BuildContext context) {
-        return _buildDeleteConfirmationDialog(userName);
-      },
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          '$actionLabel Account',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        content: Text(
+          nextActive
+              ? 'Are you sure you want to activate $userName\'s account? They will be able to log in again.'
+              : 'Are you sure you want to deactivate $userName\'s account? They will not be able to log in, while all existing records and history will be preserved.',
+          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: nextActive
+                  ? const Color(0xFF16A34A)
+                  : const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
     );
 
-    if (shouldDelete == true) {
-      await FirestoreService.instance
-          .collection('AMC_user')
-          .doc(docId)
-          .delete();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('$userName account deleted successfully!'),
-          backgroundColor: Colors.green,
+    if (confirmed != true) return;
+    await FirestoreService.instance
+        .collection('AMC_user')
+        .doc(docId)
+        .set({
+          'isActive': nextActive,
+          'status': nextActive ? 'Active' : 'Deactivated',
+          'statusUpdatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+    await AuthStateService.instance.syncUserAccountActiveStatus(
+      tenantId: ThemeService.instance.databaseName,
+      email: email,
+      isActive: nextActive,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '$userName account ${nextActive ? 'activated' : 'deactivated'} successfully!',
         ),
-      );
-    }
+        backgroundColor: nextActive ? Colors.green : const Color(0xFFDC2626),
+      ),
+    );
   }
 
   Widget _buildDetailRow(String label, String value) {
@@ -494,6 +542,7 @@ class _AMCCreatePageState extends State<AMCCreatePage>
   }
 
   Future<void> _submitForm() async {
+    if (_isLoading) return;
     if (_formKey.currentState?.validate() ?? false) {
       final bool? shouldProceed = await showDialog(
         context: context,
@@ -535,16 +584,31 @@ class _AMCCreatePageState extends State<AMCCreatePage>
           } else {
             // Create new account (existing logic)
 
-            // Check subscription limits for maxCustomers
             final tenantId = ThemeService.instance.databaseName;
-            final appId = ThemeService.instance.appName;
-            final actualAppId = await FirestoreService.instance
-                .getActiveSubscriptionAppId(tenantId: tenantId, appId: appId);
+            final cleanEmail = _emailController.text
+                .replaceAll(RegExp(r'\s+'), '')
+                .trim()
+                .toLowerCase();
 
-            final subSnapshot = await FirestoreService.instance
-                .subscriptionsRef(tenantId: tenantId, appId: actualAppId)
-                .limit(1)
-                .get();
+            // Run subscription limit check, email uniqueness, and phone uniqueness in parallel
+            final validationResults = await Future.wait([
+              FirestoreService.instance
+                  .subscriptionsRef(tenantId: tenantId, appId: tenantId)
+                  .limit(1)
+                  .get(),
+              _checkEmailExists(cleanEmail),
+              FirestoreService.instance
+                  .collection('AMC_user')
+                  .where('Phone Number', isEqualTo: _phoneController.text)
+                  .limit(1)
+                  .get(),
+            ]);
+
+            final subSnapshot =
+                validationResults[0] as QuerySnapshot<Map<String, dynamic>>;
+            final emailExists = validationResults[1] as bool;
+            final phoneQuery =
+                validationResults[2] as QuerySnapshot<Map<String, dynamic>>;
 
             if (subSnapshot.docs.isNotEmpty) {
               final subData = subSnapshot.docs.first.data();
@@ -569,13 +633,6 @@ class _AMCCreatePageState extends State<AMCCreatePage>
               }
             }
 
-            final cleanEmail = _emailController.text
-                .replaceAll(RegExp(r'\s+'), '')
-                .trim()
-                .toLowerCase();
-
-            // Check if email already exists
-            final emailExists = await _checkEmailExists(cleanEmail);
             if (emailExists) {
               if (!mounted) return;
               setState(() {
@@ -590,12 +647,6 @@ class _AMCCreatePageState extends State<AMCCreatePage>
               );
               return;
             }
-
-            final phoneQuery = await FirestoreService.instance
-                .collection('AMC_user')
-                .where('Phone Number', isEqualTo: _phoneController.text)
-                .limit(1)
-                .get();
 
             if (phoneQuery.docs.isNotEmpty) {
               if (!mounted) return;
@@ -1804,22 +1855,22 @@ class _AMCCreatePageState extends State<AMCCreatePage>
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Row(
+                                      Text(
+                                        name,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF0F172A),
+                                          letterSpacing: -0.3,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 5),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
                                         children: [
-                                          Expanded(
-                                            child: Text(
-                                              name,
-                                              style: const TextStyle(
-                                                fontSize: 15,
-                                                fontWeight: FontWeight.w800,
-                                                color: Color(0xFF0F172A),
-                                                letterSpacing: -0.3,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
                                           Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 7,
@@ -1840,6 +1891,45 @@ class _AMCCreatePageState extends State<AMCCreatePage>
                                                 color: primaryColor,
                                               ),
                                             ),
+                                          ),
+                                          Builder(
+                                            builder: (_) {
+                                              final isActive =
+                                                  AuthStateService
+                                                      .isAccountActiveFromData(
+                                                        customer,
+                                                      );
+                                              return Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: isActive
+                                                      ? const Color(0xFFDCFCE7)
+                                                      : const Color(0xFFFEE2E2),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  isActive
+                                                      ? 'Active'
+                                                      : 'Deactive',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: isActive
+                                                        ? const Color(
+                                                            0xFF15803D,
+                                                          )
+                                                        : const Color(
+                                                            0xFFDC2626,
+                                                          ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ],
                                       ),
@@ -1972,25 +2062,46 @@ class _AMCCreatePageState extends State<AMCCreatePage>
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    Container(
-                                      width: 36,
-                                      height: 36,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFFEE2E2),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: IconButton(
-                                        padding: EdgeInsets.zero,
-                                        icon: const Icon(
-                                          Icons.delete_outline_rounded,
-                                          color: Color(0xFFDC2626),
-                                          size: 18,
-                                        ),
-                                        onPressed: () => _deleteAccount(
-                                          customer['id'],
-                                          name,
-                                        ),
-                                      ),
+                                    Builder(
+                                      builder: (_) {
+                                        final isActive =
+                                            AuthStateService
+                                                .isAccountActiveFromData(
+                                                  customer,
+                                                );
+                                        return Container(
+                                          width: 36,
+                                          height: 36,
+                                          decoration: BoxDecoration(
+                                            color: isActive
+                                                ? const Color(0xFFFEE2E2)
+                                                : const Color(0xFFDCFCE7),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                          ),
+                                          child: IconButton(
+                                            padding: EdgeInsets.zero,
+                                            tooltip: isActive
+                                                ? 'Deactivate Account'
+                                                : 'Activate Account',
+                                            icon: Icon(
+                                              LucideIcons.power,
+                                              color: isActive
+                                                  ? const Color(0xFFDC2626)
+                                                  : const Color(0xFF16A34A),
+                                              size: 18,
+                                            ),
+                                            onPressed: () =>
+                                                _toggleAccountStatus(
+                                                  customer['id'],
+                                                  name,
+                                                  email,
+                                                  isActive,
+                                                ),
+                                          ),
+                                        );
+                                      },
                                     ),
                                   ],
                                 ),

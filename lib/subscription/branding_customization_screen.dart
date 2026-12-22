@@ -70,6 +70,7 @@ class _BrandingCustomizationScreenState
       ThemeService.deriveBackgroundColor(_primaryColor, isDarkMode: _useDarkMode);
   File? _logoFile;
   String? _existingLogoUrl;
+  bool _removeLogo = false;
   final bool _useDarkMode = false;
 
   String _selectedFont = 'Roboto';
@@ -210,6 +211,7 @@ class _BrandingCustomizationScreenState
           setState(() {
             _logoFile = croppedFile;
             _existingLogoUrl = null;
+            _removeLogo = false;
           });
         }
       }
@@ -362,7 +364,9 @@ class _BrandingCustomizationScreenState
           file: _logoFile!,
         );
         if (logoUrl != null) brandingData['logoUrl'] = logoUrl;
-      } else if (_existingLogoUrl != null) {
+      } else if (_removeLogo) {
+        brandingData['logoUrl'] = null;
+      } else if (_existingLogoUrl != null && _existingLogoUrl!.isNotEmpty) {
         brandingData['logoUrl'] = _existingLogoUrl!;
       }
 
@@ -382,6 +386,7 @@ class _BrandingCustomizationScreenState
           appName: _appNameController.text.trim(),
           databaseName: tenantId,
           logoUrl: brandingData['logoUrl'] as String?,
+          clearLogo: _removeLogo,
         );
 
         final prefs = await SharedPreferences.getInstance();
@@ -492,34 +497,39 @@ class _BrandingCustomizationScreenState
           builder: (context) => AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             title: const Text('Setup Complete!'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Your application brand is live. Share this referral code with your customers:',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Your application brand is live. Share this referral code with your customers:',
+                    textAlign: TextAlign.center,
                   ),
-                  decoration: BoxDecoration(
-                    color: Colors.grey[100],
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey[300]!),
-                  ),
-                  child: Text(
-                    referralCode,
-                    style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 2,
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.grey[100],
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey[300]!),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        referralCode,
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 2,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             actions: [
               TextButton(
@@ -1025,8 +1035,101 @@ class _BrandingCustomizationScreenState
   // COMPANY LOGO MANAGEMENT CARD
   // ==========================================
 
+  Future<void> _confirmAndRemoveLogo() async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Remove Company Logo',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        content: const Text(
+          'Are you sure you want to remove the company logo?',
+          style: TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+    if (!mounted) return;
+    setState(() => _isUploadingLogo = true);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tenantId =
+          prefs.getString('tenantId') ??
+          prefs.getString('databaseName') ??
+          ThemeService.instance.databaseName;
+
+      if (tenantId.isNotEmpty && tenantId != 'global_user_directory') {
+        await FirestoreService.instance.clearAppLogo(
+          tenantId: tenantId,
+          appId: 'data',
+        );
+      }
+
+      await StorageService.instance.removeLogo(tenantId: tenantId);
+      ThemeService.instance.updateTheme(
+        primary: _primaryColor,
+        secondary: _secondaryColor,
+        backgroundColor: _backgroundColor,
+        isDarkMode: _useDarkMode,
+        fontFamily: _selectedFont,
+        appName: _appNameController.text.trim(),
+        databaseName: tenantId.isNotEmpty ? tenantId : null,
+        clearLogo: true,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _logoFile = null;
+        _existingLogoUrl = null;
+        _removeLogo = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Company logo removed successfully'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to remove logo: $e'),
+          backgroundColor: const Color(0xFFDC2626),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isUploadingLogo = false);
+      }
+    }
+  }
+
   Widget _buildCompanyLogoCard() {
-    final hasLogo = _logoFile != null || _existingLogoUrl != null;
+    final hasLogo =
+        _logoFile != null ||
+        (_existingLogoUrl != null && _existingLogoUrl!.trim().isNotEmpty);
 
     return _ModernWorkspaceCard(
       badgeIcon: Icons.image_rounded,
@@ -1096,6 +1199,35 @@ class _BrandingCustomizationScreenState
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
                 ),
+                if (hasLogo) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _isUploadingLogo ? null : _confirmAndRemoveLogo,
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: Color(0xFFDC2626),
+                      size: 18,
+                    ),
+                    label: const Text(
+                      'Remove Logo',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: Color(0xFFDC2626),
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 const Text(
                   'Recommended: PNG, JPG or SVG format up to 5MB (Square Aspect Ratio)',
@@ -1405,9 +1537,11 @@ class _BrandingCustomizationScreenState
       title: 'Live Application Preview',
       subtitle: 'Real-time UI preview updating as you change branding',
       child: Center(
-        child: Container(
-          width: 300,
-          height: 480,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Container(
+            width: 300,
+            height: 480,
           decoration: BoxDecoration(
             color: const Color(0xFFF8FAFC),
             borderRadius: BorderRadius.circular(36),
@@ -1574,6 +1708,7 @@ class _BrandingCustomizationScreenState
               ],
             ),
           ),
+        ),
         ),
       ),
     );

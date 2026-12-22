@@ -121,7 +121,7 @@ class ConnectivityService extends ChangeNotifier {
       return false;
     } finally {
       _isChecking = false;
-      notifyListeners();
+      if (manual) notifyListeners();
     }
   }
 

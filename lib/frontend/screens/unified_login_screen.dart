@@ -14,7 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 
 class UnifiedLoginScreen extends StatefulWidget {
-  const UnifiedLoginScreen({super.key});
+  final bool showDeactivatedDialog;
+  const UnifiedLoginScreen({super.key, this.showDeactivatedDialog = false});
 
   @override
   State<UnifiedLoginScreen> createState() => _UnifiedLoginScreenState();
@@ -36,6 +37,15 @@ class _UnifiedLoginScreenState extends State<UnifiedLoginScreen>
   @override
   void initState() {
     super.initState();
+    if (widget.showDeactivatedDialog) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _showDeactivatedModal(
+            'Your account has been deactivated. Please contact your organization.',
+          );
+        }
+      });
+    }
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 850),
@@ -65,6 +75,61 @@ class _UnifiedLoginScreenState extends State<UnifiedLoginScreen>
     _passwordController.dispose();
     _animController.dispose();
     super.dispose();
+  }
+
+  Future<void> _showDeactivatedModal(String message) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+        ),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEE2E2),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.block_rounded,
+                color: Color(0xFFDC2626),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'Account Deactivated',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          message,
+          style: GoogleFonts.inter(
+            fontSize: 13.5,
+            color: const Color(0xFF475569),
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F172A),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _handleLogin() async {
@@ -124,6 +189,11 @@ class _UnifiedLoginScreenState extends State<UnifiedLoginScreen>
         context,
         MaterialPageRoute(builder: (_) => nextScreen),
         (route) => false,
+      );
+    } else if (result['isDeactivated'] == true) {
+      await _showDeactivatedModal(
+        result['message'] ??
+            'Your account has been deactivated. Please contact your organization.',
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

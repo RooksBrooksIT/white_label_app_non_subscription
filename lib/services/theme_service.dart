@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -60,6 +59,8 @@ class ThemeService extends ChangeNotifier {
   String _appName = 'ServNex';
   String _databaseName = '';
   String? _logoUrl;
+  ThemeData? _cachedThemeData;
+  ThemeData? _cachedDefaultTheme;
 
   Color get primaryColor => _primaryColor;
   Color get secondaryColor => _secondaryColor;
@@ -71,8 +72,9 @@ class ThemeService extends ChangeNotifier {
   String? get logoUrl => _logoUrl;
 
   ThemeData get themeData {
+    if (_cachedThemeData != null) return _cachedThemeData!;
     final base = _isDarkMode ? ThemeData.dark() : ThemeData.light();
-    return base.copyWith(
+    _cachedThemeData = base.copyWith(
       primaryColor: _primaryColor,
       colorScheme: ColorScheme.fromSeed(
         seedColor: _primaryColor,
@@ -117,17 +119,19 @@ class ThemeService extends ChangeNotifier {
               },
       ),
     );
+    return _cachedThemeData!;
   }
 
   /// Default Rooks & Brooks theme for subscription screens
   ThemeData get defaultTheme {
+    if (_cachedDefaultTheme != null) return _cachedDefaultTheme!;
     const primary = Colors.black;
     const secondary = Colors.grey;
     const background = Colors.white;
     const fontFamily = 'Roboto';
 
     final base = ThemeData.light();
-    return base.copyWith(
+    _cachedDefaultTheme = base.copyWith(
       primaryColor: primary,
       colorScheme: ColorScheme.fromSeed(
         seedColor: primary,
@@ -164,6 +168,7 @@ class ThemeService extends ChangeNotifier {
               },
       ),
     );
+    return _cachedDefaultTheme!;
   }
 
   Future<void> init() async {
@@ -190,27 +195,28 @@ class ThemeService extends ChangeNotifier {
         storedTenantId ?? storedDatabaseName ?? adminOrgCollection ?? '';
 
     _logoUrl = prefs.getString('logoUrl');
+    _cachedThemeData = null;
     notifyListeners();
   }
 
   Future<void> saveToLocal() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('primaryColor', _primaryColor.toARGB32());
-    await prefs.setInt('secondaryColor', _secondaryColor.toARGB32());
-    await prefs.setInt('backgroundColor', _backgroundColor.toARGB32());
-    await prefs.setBool('isDarkMode', _isDarkMode);
-    await prefs.setString('fontFamily', _fontFamily);
-    await prefs.setString('appName', _appName);
-    await prefs.setString('databaseName', _databaseName);
-    await prefs.setString('tenantId', _databaseName); // Keep synchronized
-    if (_databaseName.isNotEmpty) {
-      await prefs.setString('admin_org_collection', _databaseName);
-    }
-    if (_logoUrl != null) {
-      await prefs.setString('logoUrl', _logoUrl!);
-    } else {
-      await prefs.remove('logoUrl');
-    }
+    await Future.wait([
+      prefs.setInt('primaryColor', _primaryColor.toARGB32()),
+      prefs.setInt('secondaryColor', _secondaryColor.toARGB32()),
+      prefs.setInt('backgroundColor', _backgroundColor.toARGB32()),
+      prefs.setBool('isDarkMode', _isDarkMode),
+      prefs.setString('fontFamily', _fontFamily),
+      prefs.setString('appName', _appName),
+      prefs.setString('databaseName', _databaseName),
+      prefs.setString('tenantId', _databaseName), // Keep synchronized
+      if (_databaseName.isNotEmpty)
+        prefs.setString('admin_org_collection', _databaseName),
+      if (_logoUrl != null)
+        prefs.setString('logoUrl', _logoUrl!)
+      else
+        prefs.remove('logoUrl'),
+    ]);
   }
 
   void updateTheme({
@@ -221,6 +227,7 @@ class ThemeService extends ChangeNotifier {
     required String fontFamily,
     required String appName,
     String? logoUrl,
+    bool clearLogo = false,
     String? databaseName,
   }) {
     _primaryColor = primary;
@@ -230,10 +237,14 @@ class ThemeService extends ChangeNotifier {
     _fontFamily = fontFamily;
     _appName = appName;
     if (databaseName != null) _databaseName = databaseName;
-    // Only update logo if a new one is provided.
-    // This prevents accidental clearing of the logo URL when updating other theme properties.
-    if (logoUrl != null) _logoUrl = logoUrl;
+    if (clearLogo) {
+      _logoUrl = null;
+    } else if (logoUrl != null) {
+      final trimmed = logoUrl.trim();
+      _logoUrl = trimmed.isNotEmpty ? trimmed : null;
+    }
 
+    _cachedThemeData = null;
     notifyListeners();
     saveToLocal();
   }
@@ -259,10 +270,11 @@ class ThemeService extends ChangeNotifier {
     if (data['databaseName'] != null) {
       _databaseName = data['databaseName'];
     }
-    // Only update logo if present in the map
-    if (data['logoUrl'] != null) {
-      _logoUrl = data['logoUrl'];
+    if (data.containsKey('logoUrl')) {
+      final rawLogo = data['logoUrl']?.toString().trim();
+      _logoUrl = (rawLogo != null && rawLogo.isNotEmpty) ? rawLogo : null;
     }
+    _cachedThemeData = null;
     notifyListeners();
     saveToLocal();
   }
@@ -276,6 +288,7 @@ class ThemeService extends ChangeNotifier {
     _appName = 'ServNex';
     _databaseName = '';
     _logoUrl = null;
+    _cachedThemeData = null;
     notifyListeners();
     saveToLocal();
   }

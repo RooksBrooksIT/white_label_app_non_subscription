@@ -1002,8 +1002,16 @@ class _AdminGeoLocationScreenState extends State<AdminGeoLocationScreen> {
               ),
             ],
           ),
-          child: Column(
-            children: [
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              minHeight: 0,
+              maxHeight: _isDrawerExpanded ? 340 : 74,
+              child: SizedBox(
+                height: _isDrawerExpanded ? 340 : 74,
+                child: Column(
+                  children: [
               // Top Drag Handle Indicator
               GestureDetector(
                 onTap: () => setState(() => _isDrawerExpanded = !_isDrawerExpanded),
@@ -1356,6 +1364,9 @@ class _AdminGeoLocationScreenState extends State<AdminGeoLocationScreen> {
                 ),
               ],
             ],
+          ),
+              ),
+            ),
           ),
         ),
       ),

@@ -119,6 +119,16 @@ const MONTH_NAMES = [
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+function parseReminderSequenceNumber(id) {
+    const match = /^R(\d+)$/i.exec(String(id || "").trim());
+    return match ? parseInt(match[1], 10) || 0 : 0;
+}
+
+function formatSequentialReminderId(sequenceNumber) {
+    const safeSeq = Math.max(1, Number(sequenceNumber) || 1);
+    return `R${String(safeSeq).padStart(3, "0")}`;
+}
+
 function resolveTimezoneOffsetMinutes(val, timezoneName = "") {
     if (val !== undefined && val !== null && val !== "" && Number.isFinite(Number(val))) {
         const numeric = Number(val);
@@ -638,7 +648,11 @@ async function resolveAssignedStaffRecipient(tenantId, appId = "data", assignedS
         try {
             const globalDoc = await db.collection("global_user_directory").doc(staffId).get();
             if (globalDoc.exists) {
-                applyUserRecord(globalDoc.id, globalDoc.data());
+                const globalData = globalDoc.data() || {};
+                const globalTenant = String(globalData.tenantId || "").trim();
+                if (!globalTenant || globalTenant === tenantId) {
+                    applyUserRecord(globalDoc.id, globalData);
+                }
             }
         } catch (_) {}
     }
@@ -1229,14 +1243,18 @@ module.exports = function createRemindersFunctions(deps) {
             }
 
             const mainCategory = String(data?.mainCategory || "").trim();
-            const catConfig = CATEGORY_CONFIG[mainCategory];
-            if (!catConfig) {
-                throw new HttpsError("invalid-argument", "Invalid main category selected.");
+            if (!mainCategory) {
+                throw new HttpsError("invalid-argument", "Main category is required.");
             }
+            const catConfig = CATEGORY_CONFIG[mainCategory] || {
+                label: String(data?.mainCategoryLabel || mainCategory).trim() || mainCategory,
+                requiresEquipmentCovered: false,
+                requiresStartDate: false,
+            };
 
             const subcategory = String(data?.subcategory || "").trim();
-            if (!subcategory || !catConfig.subcategories.includes(subcategory)) {
-                throw new HttpsError("invalid-argument", `Invalid subcategory for ${catConfig.label}.`);
+            if (!subcategory) {
+                throw new HttpsError("invalid-argument", "Subcategory is required.");
             }
 
             const customerType = String(data?.customerType || "").trim().toLowerCase();
@@ -1338,14 +1356,24 @@ module.exports = function createRemindersFunctions(deps) {
             const reminderId = data?.reminderId ? String(data.reminderId).trim() : null;
             const clientReminderId = data?.clientReminderId ? String(data.clientReminderId).trim() : null;
             const colRef = db.collection(caller.tenantId).doc("data").collection("reminders");
-            const docRef = reminderId
-                ? colRef.doc(reminderId)
-                : (clientReminderId ? colRef.doc(clientReminderId) : colRef.doc());
-            const existingSnap = (reminderId || clientReminderId) ? await docRef.get() : null;
+            const counterRef = db.collection(caller.tenantId).doc("data").collection("counters").doc("reminderId");
+
+            const explicitId = reminderId || clientReminderId || null;
+            const explicitRef = explicitId ? colRef.doc(explicitId) : null;
+            const existingSnap = explicitRef ? await explicitRef.get() : null;
             if (reminderId && !existingSnap.exists) {
                 throw new HttpsError("not-found", "Reminder record not found.");
             }
             const existingData = existingSnap?.exists ? existingSnap.data() : null;
+
+            let highestScanned = 0;
+            if (!explicitRef) {
+                const allExisting = await colRef.select().get();
+                for (const d of allExisting.docs) {
+                    const seq = parseReminderSequenceNumber(d.id);
+                    if (seq > highestScanned) highestScanned = seq;
+                }
+            }
 
             const orgEmail = await resolveOrganizationEmail(
                 caller.tenantId,
@@ -1376,7 +1404,6 @@ module.exports = function createRemindersFunctions(deps) {
                 : [];
 
             const payload = {
-                id: docRef.id,
                 tenantId: caller.tenantId,
                 reminderTitle,
                 customerType,
@@ -1416,11 +1443,39 @@ module.exports = function createRemindersFunctions(deps) {
                 payload.createdAt = admin.firestore.FieldValue.serverTimestamp();
             }
 
-            await docRef.set(payload, {merge: true});
+            let savedReminderId;
+            if (explicitRef) {
+                savedReminderId = explicitRef.id;
+                payload.id = savedReminderId;
+                await explicitRef.set(payload, {merge: true});
+            } else {
+                savedReminderId = await db.runTransaction(async (tx) => {
+                    const counterSnap = await tx.get(counterRef);
+                    const counterLast = Number(counterSnap.data()?.lastNumber || 0) || 0;
+                    let nextNum = Math.max(counterLast, highestScanned) + 1;
+                    let candidateId = formatSequentialReminderId(nextNum);
+                    let targetRef = colRef.doc(candidateId);
+
+                    while ((await tx.get(targetRef)).exists) {
+                        nextNum += 1;
+                        candidateId = formatSequentialReminderId(nextNum);
+                        targetRef = colRef.doc(candidateId);
+                    }
+
+                    payload.id = candidateId;
+                    tx.set(counterRef, {
+                        lastNumber: nextNum,
+                        lastId: candidateId,
+                        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    }, {merge: true});
+                    tx.set(targetRef, payload, {merge: true});
+                    return candidateId;
+                });
+            }
 
             await appendReminderHistory({
                 tenantId: caller.tenantId,
-                reminderId: docRef.id,
+                reminderId: savedReminderId,
                 action: existingData ? "edited" : "created",
                 actorUid: caller.uid,
                 actorEmail: caller.email,
@@ -1434,7 +1489,7 @@ module.exports = function createRemindersFunctions(deps) {
 
             return {
                 success: true,
-                id: docRef.id,
+                id: savedReminderId,
                 status: nextStatus,
             };
         });

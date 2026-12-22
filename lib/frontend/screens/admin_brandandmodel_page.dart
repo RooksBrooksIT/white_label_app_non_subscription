@@ -18,11 +18,27 @@ class _BrandModelPageState extends State<BrandModelPage> {
   Color get lightTextColor => Theme.of(context).hintColor;
 
   final BrandModelBackend _backend = BrandModelBackend();
+  late final Stream<QuerySnapshot> _devicesStream;
   bool isLoading = false;
   String _sortBy = 'newest';
   String _searchQuery = '';
   int _currentPage = 1;
   static const int _pageSize = 10;
+  final Set<String> _expandedCategories = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _devicesStream = _backend.streamDevices('Devices');
+  }
+
+  void _toggleCategoryExpanded(String categoryKey) {
+    if (_expandedCategories.contains(categoryKey)) {
+      _expandedCategories.remove(categoryKey);
+    } else {
+      _expandedCategories.add(categoryKey);
+    }
+  }
 
   void _showSortFilterSheet() {
     final searchCtrl = TextEditingController(text: _searchQuery);
@@ -230,7 +246,13 @@ class _BrandModelPageState extends State<BrandModelPage> {
   // ────────────────────────────────────────────
   // Open bottom sheet form  (add OR edit)
   // ────────────────────────────────────────────
-  void _openForm({Map<String, dynamic>? existing, String? editDocId}) {
+  void _openForm({
+    Map<String, dynamic>? existing,
+    String? editDocId,
+    String? preselectedCategory,
+    List<String> existingCategories = const [],
+    List<Map<String, String>> existingEntries = const [],
+  }) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -242,6 +264,9 @@ class _BrandModelPageState extends State<BrandModelPage> {
         backend: _backend,
         existingData: existing,
         editDocId: editDocId,
+        preselectedCategory: preselectedCategory,
+        existingCategories: existingCategories,
+        existingEntries: existingEntries,
       ),
     );
   }
@@ -296,7 +321,7 @@ class _BrandModelPageState extends State<BrandModelPage> {
                 ),
               )
             : StreamBuilder<QuerySnapshot>(
-                stream: _backend.streamDevices('Devices'),
+                stream: _devicesStream,
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     return _centeredMessage(
@@ -306,7 +331,8 @@ class _BrandModelPageState extends State<BrandModelPage> {
                       iconColor: errorColor,
                     );
                   }
-                  if (snapshot.connectionState == ConnectionState.waiting) {
+                  if (snapshot.connectionState == ConnectionState.waiting &&
+                      !snapshot.hasData) {
                     return Center(
                       child: CircularProgressIndicator(
                         valueColor: AlwaysStoppedAnimation<Color>(primaryColor),
@@ -314,15 +340,47 @@ class _BrandModelPageState extends State<BrandModelPage> {
                     );
                   }
 
-                  var docs = snapshot.data?.docs ?? [];
+                  final allDocs = snapshot.data?.docs ?? [];
+                  final Map<String, String> categoryMap = {};
+                  final List<Map<String, String>> existingEntries = [];
+                  for (final doc in allDocs) {
+                    final data = doc.data() as Map<String, dynamic>;
+                    final rawName =
+                        (data['deviceName'] ?? data['deviceType'] ?? '')
+                            .toString()
+                            .trim();
+                    final rawBrand =
+                        (data['brandName'] ?? data['brand'] ?? '')
+                            .toString()
+                            .trim();
+                    final rawModel = (data['model'] ?? '').toString().trim();
+                    if (rawName.isNotEmpty) {
+                      categoryMap.putIfAbsent(
+                        rawName.toLowerCase(),
+                        () => rawName,
+                      );
+                    }
+                    existingEntries.add({
+                      'deviceName': rawName,
+                      'brandName': rawBrand,
+                      'model': rawModel,
+                    });
+                  }
+                  final existingCategories = categoryMap.values.toList()
+                    ..sort(
+                      (a, b) => a.toLowerCase().compareTo(b.toLowerCase()),
+                    );
+
+                  var docs = allDocs;
                   if (_searchQuery.isNotEmpty) {
                     final q = _searchQuery.toLowerCase();
                     docs = docs.where((doc) {
                       final data = doc.data() as Map<String, dynamic>;
-                      final name = (data['deviceName'] ?? '')
-                          .toString()
-                          .toLowerCase();
-                      final brand = (data['brandName'] ?? '')
+                      final name =
+                          (data['deviceName'] ?? data['deviceType'] ?? '')
+                              .toString()
+                              .toLowerCase();
+                      final brand = (data['brandName'] ?? data['brand'] ?? '')
                           .toString()
                           .toLowerCase();
                       final model = (data['model'] ?? '')
@@ -334,39 +392,57 @@ class _BrandModelPageState extends State<BrandModelPage> {
                     }).toList();
                   }
 
-                  if (_sortBy == 'name') {
-                    docs = List.from(docs)
-                      ..sort((a, b) {
-                        final aName =
-                            ((a.data() as Map<String, dynamic>)['deviceName'] ??
-                                    '')
-                                .toString();
-                        final bName =
-                            ((b.data() as Map<String, dynamic>)['deviceName'] ??
-                                    '')
-                                .toString();
-                        return aName.toLowerCase().compareTo(
-                          bName.toLowerCase(),
-                        );
-                      });
-                  } else if (_sortBy == 'brand') {
-                    docs = List.from(docs)
-                      ..sort((a, b) {
-                        final aBrand =
-                            ((a.data() as Map<String, dynamic>)['brandName'] ??
-                                    '')
-                                .toString();
-                        final bBrand =
-                            ((b.data() as Map<String, dynamic>)['brandName'] ??
-                                    '')
-                                .toString();
-                        return aBrand.toLowerCase().compareTo(
-                          bBrand.toLowerCase(),
-                        );
-                      });
+                  // Group device records by unique main device category
+                  final Map<String, _DeviceCategoryGroup> groupedMap = {};
+                  for (final doc in docs) {
+                    final data = doc.data() as Map<String, dynamic>;
+                    final rawName =
+                        (data['deviceName'] ??
+                                data['deviceType'] ??
+                                'Unknown Device')
+                            .toString()
+                            .trim();
+                    final displayName =
+                        rawName.isEmpty ? 'Unknown Device' : rawName;
+                    final key = displayName.toLowerCase();
+                    groupedMap
+                        .putIfAbsent(
+                          key,
+                          () => _DeviceCategoryGroup(
+                            categoryKey: key,
+                            categoryName: categoryMap[key] ?? displayName,
+                          ),
+                        )
+                        .items
+                        .add(doc);
                   }
 
-                  final int totalCount = docs.length;
+                  var groups = groupedMap.values.toList();
+                  if (_sortBy == 'name') {
+                    groups.sort(
+                      (a, b) => a.categoryName.toLowerCase().compareTo(
+                        b.categoryName.toLowerCase(),
+                      ),
+                    );
+                  } else if (_sortBy == 'brand') {
+                    groups.sort((a, b) {
+                      final aBrand =
+                          ((a.items.first.data()
+                                      as Map<String, dynamic>)['brandName'] ??
+                                  '')
+                              .toString();
+                      final bBrand =
+                          ((b.items.first.data()
+                                      as Map<String, dynamic>)['brandName'] ??
+                                  '')
+                              .toString();
+                      return aBrand.toLowerCase().compareTo(
+                        bBrand.toLowerCase(),
+                      );
+                    });
+                  }
+
+                  final int totalCount = groups.length;
                   final int totalPages = totalCount == 0
                       ? 1
                       : (totalCount / _pageSize).ceil();
@@ -382,9 +458,9 @@ class _BrandModelPageState extends State<BrandModelPage> {
                   final int endIndex = (startIndex + _pageSize > totalCount)
                       ? totalCount
                       : (startIndex + _pageSize);
-                  final List<QueryDocumentSnapshot> pagedDocs = docs.isEmpty
-                      ? <QueryDocumentSnapshot>[]
-                      : docs.sublist(startIndex, endIndex);
+                  final List<_DeviceCategoryGroup> pagedGroups = groups.isEmpty
+                      ? <_DeviceCategoryGroup>[]
+                      : groups.sublist(startIndex, endIndex);
 
                   return Column(
                     children: [
@@ -448,7 +524,7 @@ class _BrandModelPageState extends State<BrandModelPage> {
                                                   BorderRadius.circular(8),
                                             ),
                                             child: Text(
-                                              '$totalCount Device${totalCount == 1 ? '' : 's'}',
+                                              '$totalCount Categor${totalCount == 1 ? 'y' : 'ies'}',
                                               style: TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.w700,
@@ -512,7 +588,11 @@ class _BrandModelPageState extends State<BrandModelPage> {
                                         width: double.infinity,
                                         height: 48,
                                         child: ElevatedButton.icon(
-                                          onPressed: () => _openForm(),
+                                          onPressed: () => _openForm(
+                                            existingCategories:
+                                                existingCategories,
+                                            existingEntries: existingEntries,
+                                          ),
                                           icon: const Icon(
                                             Icons.add_rounded,
                                             size: 20,
@@ -557,8 +637,8 @@ class _BrandModelPageState extends State<BrandModelPage> {
                                 ),
                               ),
 
-                            // ── Device cards ───────────
-                            if (pagedDocs.isNotEmpty)
+                            // ── Device cards (grouped by unique main category) ───────────
+                            if (pagedGroups.isNotEmpty)
                               SliverPadding(
                                 padding: const EdgeInsets.fromLTRB(
                                   16,
@@ -571,117 +651,36 @@ class _BrandModelPageState extends State<BrandModelPage> {
                                     ctx,
                                     i,
                                   ) {
-                                    final doc = pagedDocs[i];
-                                    final data =
-                                        doc.data() as Map<String, dynamic>;
-                                    final deviceName =
-                                        data['deviceName'] ?? 'Unknown Device';
-                                    final brand = data['brandName'] ?? 'N/A';
-                                    final model = data['model'] ?? 'N/A';
-
-                                    return Container(
-                                      margin: const EdgeInsets.only(bottom: 10),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white,
-                                        borderRadius: BorderRadius.circular(16),
-                                        border: Border.all(
-                                          color: const Color(0xFFE2E8F0),
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: 0.04,
-                                            ),
-                                            blurRadius: 6,
-                                            offset: const Offset(0, 2),
+                                    final group = pagedGroups[i];
+                                    return _DeviceCategoryCard(
+                                      key: ValueKey(group.categoryKey),
+                                      group: group,
+                                      initiallyExpanded: _expandedCategories
+                                          .contains(group.categoryKey),
+                                      primaryColor: primaryColor,
+                                      errorColor: errorColor,
+                                      onToggleExpanded: (_) =>
+                                          _toggleCategoryExpanded(
+                                            group.categoryKey,
                                           ),
-                                        ],
+                                      onAddBrand: () => _openForm(
+                                        preselectedCategory: group.categoryName,
+                                        existingCategories: existingCategories,
+                                        existingEntries: existingEntries,
                                       ),
-                                      child: ListTile(
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 16,
-                                              vertical: 8,
-                                            ),
-                                        leading: Container(
-                                          width: 46,
-                                          height: 46,
-                                          decoration: BoxDecoration(
-                                            color: primaryColor.withValues(
-                                              alpha: 0.1,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              13,
-                                            ),
-                                          ),
-                                          child: Icon(
-                                            Icons.devices_rounded,
-                                            color: primaryColor,
-                                            size: 22,
-                                          ),
-                                        ),
-                                        title: Text(
-                                          deviceName,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 14,
-                                            color: Color(0xFF0F172A),
-                                          ),
-                                        ),
-                                        subtitle: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              '$brand · $model',
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                color: Color(0xFF64748B),
-                                                fontWeight: FontWeight.w500,
-                                              ),
-                                            ),
-                                            Text(
-                                              'ID: ${doc.id}',
-                                              style: const TextStyle(
-                                                fontSize: 10,
-                                                color: Color(0xFF94A3B8),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        trailing: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            IconButton(
-                                              icon: Icon(
-                                                Icons.edit_rounded,
-                                                color: primaryColor,
-                                                size: 20,
-                                              ),
-                                              onPressed: () => _openForm(
-                                                existing: data,
-                                                editDocId: doc.id,
-                                              ),
-                                              tooltip: 'Edit',
-                                            ),
-                                            IconButton(
-                                              icon: Icon(
-                                                Icons.delete_outline_rounded,
-                                                color: errorColor,
-                                                size: 20,
-                                              ),
-                                              onPressed: () => _deleteItem(
-                                                doc.id,
-                                                deviceName,
-                                              ),
-                                              tooltip: 'Delete',
-                                            ),
-                                          ],
-                                        ),
+                                      onEditItem: (docId, data) => _openForm(
+                                        existing: data,
+                                        editDocId: docId,
+                                        existingCategories: existingCategories,
+                                        existingEntries: existingEntries,
                                       ),
+                                      onDeleteItem: (docId, brand) =>
+                                          _deleteItem(
+                                            docId,
+                                            '${group.categoryName} ($brand)',
+                                          ),
                                     );
-                                  }, childCount: pagedDocs.length),
+                                  }, childCount: pagedGroups.length),
                                 ),
                               ),
                           ],
@@ -697,7 +696,7 @@ class _BrandModelPageState extends State<BrandModelPage> {
                             startIndex: startIndex,
                             endIndex: endIndex,
                             totalCount: totalCount,
-                            itemLabel: 'devices',
+                            itemLabel: 'categories',
                             primaryColor: primaryColor,
                             onPageChanged: (p) =>
                                 setState(() => _currentPage = p),
@@ -781,6 +780,9 @@ class _DeviceFormSheet extends StatefulWidget {
   final BrandModelBackend backend;
   final Map<String, dynamic>? existingData;
   final String? editDocId;
+  final String? preselectedCategory;
+  final List<String> existingCategories;
+  final List<Map<String, String>> existingEntries;
 
   const _DeviceFormSheet({
     required this.primaryColor,
@@ -789,6 +791,9 @@ class _DeviceFormSheet extends StatefulWidget {
     required this.backend,
     this.existingData,
     this.editDocId,
+    this.preselectedCategory,
+    this.existingCategories = const [],
+    this.existingEntries = const [],
   });
 
   @override
@@ -796,6 +801,8 @@ class _DeviceFormSheet extends StatefulWidget {
 }
 
 class _DeviceFormSheetState extends State<_DeviceFormSheet> {
+  static const String _newCategoryOption = '__new_category__';
+
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _deviceNameCtrl;
   late final TextEditingController _brandCtrl;
@@ -803,6 +810,7 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
   late final TextEditingController _specCtrl;
   late final TextEditingController _descCtrl;
 
+  String _selectedCategoryOption = _newCategoryOption;
   bool _isSaving = false;
   bool get isEditing => widget.editDocId != null;
 
@@ -810,6 +818,31 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
       _deviceNameCtrl.text.trim().isNotEmpty &&
       _brandCtrl.text.trim().isNotEmpty &&
       _modelCtrl.text.trim().isNotEmpty;
+
+  String? _findDuplicateCategory(String input) {
+    final clean = input.trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    for (final c in widget.existingCategories) {
+      if (c.toLowerCase() == clean) return c;
+    }
+    return null;
+  }
+
+  List<String> _brandsForSelectedCategory() {
+    final cat = _deviceNameCtrl.text.trim().toLowerCase();
+    if (cat.isEmpty) return const [];
+    final brands = <String, String>{};
+    for (final entry in widget.existingEntries) {
+      final dName = (entry['deviceName'] ?? '').trim().toLowerCase();
+      final bName = (entry['brandName'] ?? '').trim();
+      if (dName == cat && bName.isNotEmpty) {
+        brands.putIfAbsent(bName.toLowerCase(), () => bName);
+      }
+    }
+    final list = brands.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
 
   void _onFieldChanged() {
     if (mounted) setState(() {});
@@ -819,9 +852,29 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
   void initState() {
     super.initState();
     final d = widget.existingData;
-    _deviceNameCtrl = TextEditingController(
-      text: d?['deviceName'] ?? d?['deviceType'] ?? '',
-    );
+    String initialDeviceName =
+        (d?['deviceName'] ?? d?['deviceType'] ?? '').toString().trim();
+
+    if (!isEditing) {
+      if (widget.preselectedCategory != null &&
+          widget.preselectedCategory!.trim().isNotEmpty) {
+        final match = _findDuplicateCategory(widget.preselectedCategory!);
+        if (match != null) {
+          _selectedCategoryOption = match;
+          initialDeviceName = match;
+        } else {
+          _selectedCategoryOption = _newCategoryOption;
+          initialDeviceName = widget.preselectedCategory!.trim();
+        }
+      } else if (widget.existingCategories.isNotEmpty) {
+        _selectedCategoryOption = widget.existingCategories.first;
+        initialDeviceName = widget.existingCategories.first;
+      } else {
+        _selectedCategoryOption = _newCategoryOption;
+      }
+    }
+
+    _deviceNameCtrl = TextEditingController(text: initialDeviceName);
     _brandCtrl = TextEditingController(
       text: d?['brandName'] ?? d?['brand'] ?? '',
     );
@@ -1008,69 +1061,138 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
               ),
               const SizedBox(height: 18),
 
-              // ── Device Name ────────────────
-              const _FieldLabel('DEVICE NAME *'),
+              // ── Main Device Category ────────────────
+              const _FieldLabel('MAIN DEVICE CATEGORY *'),
               const SizedBox(height: 6),
-              TextFormField(
-                controller: _deviceNameCtrl,
-                textCapitalization: TextCapitalization.words,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Color(0xFF0F172A),
-                ),
-                decoration: _dec(
-                  'Device Name *',
-                  'e.g., Laptop, Printer, Desktop...',
-                  Icons.devices_other_rounded,
-                ),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Device name is required'
-                    : null,
-              ),
-              const SizedBox(height: 6),
-              // Doc ID hint chip
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF0FDF4),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFF86EFAC)),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.info_outline_rounded,
-                      size: 13,
-                      color: Color(0xFF16A34A),
+              if (!isEditing && widget.existingCategories.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedCategoryOption,
+                  decoration: _dec(
+                    'Device Category *',
+                    'Select main device category',
+                    Icons.category_rounded,
+                  ),
+                  items: [
+                    ...widget.existingCategories.map(
+                      (cat) => DropdownMenuItem<String>(
+                        value: cat,
+                        child: Text(
+                          cat,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ),
                     ),
-                    SizedBox(width: 5),
-                    Text(
-                      'Document ID → devicename_YYYY-MM-DD',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF15803D),
-                        fontWeight: FontWeight.w600,
+                    const DropdownMenuItem<String>(
+                      value: _newCategoryOption,
+                      child: Text(
+                        '+ Add New Category',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: Color(0xFF0284C7),
+                        ),
                       ),
                     ),
                   ],
+                  onChanged: (val) {
+                    if (val == null) return;
+                    setState(() {
+                      _selectedCategoryOption = val;
+                      if (val == _newCategoryOption) {
+                        _deviceNameCtrl.clear();
+                      } else {
+                        _deviceNameCtrl.text = val;
+                      }
+                    });
+                  },
                 ),
-              ),
-              const SizedBox(height: 16),
+                const SizedBox(height: 10),
+              ],
+              if (isEditing ||
+                  widget.existingCategories.isEmpty ||
+                  _selectedCategoryOption == _newCategoryOption) ...[
+                TextFormField(
+                  controller: _deviceNameCtrl,
+                  textCapitalization: TextCapitalization.words,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                    color: Color(0xFF0F172A),
+                  ),
+                  decoration: _dec(
+                    'Device Category Name *',
+                    'e.g., Monitor, Printer, Laptop, Desktop...',
+                    Icons.devices_other_rounded,
+                  ),
+                  validator: (v) {
+                    final clean = (v ?? '').trim();
+                    if (clean.isEmpty) {
+                      return 'Device category name is required';
+                    }
+                    if (!isEditing &&
+                        _selectedCategoryOption == _newCategoryOption) {
+                      final dup = _findDuplicateCategory(clean);
+                      if (dup != null) {
+                        return 'Category "$dup" already exists. Select it above.';
+                      }
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
 
-              // ── Details ────────────────────
-              const _FieldLabel('DEVICE DETAILS'),
+              // ── Brand (Subcategory) & Details ────────────────────
+              const _FieldLabel('BRAND (SUBCATEGORY) & DETAILS'),
               const SizedBox(height: 8),
+              if (_brandsForSelectedCategory().isNotEmpty) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: _brandsForSelectedCategory().map((brand) {
+                    final isPicked =
+                        _brandCtrl.text.trim().toLowerCase() ==
+                        brand.toLowerCase();
+                    return ActionChip(
+                      label: Text(
+                        brand,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isPicked
+                              ? Colors.white
+                              : const Color(0xFF334155),
+                        ),
+                      ),
+                      backgroundColor: isPicked
+                          ? widget.primaryColor
+                          : const Color(0xFFF1F5F9),
+                      side: BorderSide(
+                        color: isPicked
+                            ? widget.primaryColor
+                            : const Color(0xFFE2E8F0),
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _brandCtrl.text = brand;
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 10),
+              ],
 
               TextFormField(
                 controller: _brandCtrl,
+                textCapitalization: TextCapitalization.words,
                 decoration: _dec(
                   'Brand Name *',
-                  'e.g., Dell, HP, Canon...',
+                  'e.g., Dell, HP, Lenovo, Samsung...',
                   Icons.branding_watermark_rounded,
                 ),
                 validator: (v) => (v == null || v.trim().isEmpty)
@@ -1086,9 +1208,28 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
                   'e.g., XPS 15, LaserJet Pro...',
                   Icons.model_training_rounded,
                 ),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Model is required'
-                    : null,
+                validator: (v) {
+                  final cleanModel = (v ?? '').trim();
+                  if (cleanModel.isEmpty) {
+                    return 'Model is required';
+                  }
+                  if (!isEditing) {
+                    final cat = _deviceNameCtrl.text.trim().toLowerCase();
+                    final brand = _brandCtrl.text.trim().toLowerCase();
+                    final exists = widget.existingEntries.any(
+                      (e) =>
+                          (e['deviceName'] ?? '').trim().toLowerCase() == cat &&
+                          (e['brandName'] ?? '').trim().toLowerCase() ==
+                              brand &&
+                          (e['model'] ?? '').trim().toLowerCase() ==
+                              cleanModel.toLowerCase(),
+                    );
+                    if (exists) {
+                      return 'This brand and model already exists under this category';
+                    }
+                  }
+                  return null;
+                },
               ),
               const SizedBox(height: 12),
 
@@ -1183,6 +1324,256 @@ class _DeviceFormSheetState extends State<_DeviceFormSheet> {
       ),
     );
   }
+}
+
+class _DeviceCategoryCard extends StatefulWidget {
+  final _DeviceCategoryGroup group;
+  final bool initiallyExpanded;
+  final Color primaryColor;
+  final Color errorColor;
+  final ValueChanged<bool> onToggleExpanded;
+  final VoidCallback onAddBrand;
+  final void Function(String docId, Map<String, dynamic> data) onEditItem;
+  final void Function(String docId, String brand) onDeleteItem;
+
+  const _DeviceCategoryCard({
+    super.key,
+    required this.group,
+    required this.initiallyExpanded,
+    required this.primaryColor,
+    required this.errorColor,
+    required this.onToggleExpanded,
+    required this.onAddBrand,
+    required this.onEditItem,
+    required this.onDeleteItem,
+  });
+
+  @override
+  State<_DeviceCategoryCard> createState() => _DeviceCategoryCardState();
+}
+
+class _DeviceCategoryCardState extends State<_DeviceCategoryCard> {
+  late bool _isExpanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _isExpanded = widget.initiallyExpanded;
+  }
+
+  void _toggle() {
+    setState(() {
+      _isExpanded = !_isExpanded;
+    });
+    widget.onToggleExpanded(_isExpanded);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    final primaryColor = widget.primaryColor;
+    final errorColor = widget.errorColor;
+    final uniqueBrands = <String>{};
+    for (final itemDoc in group.items) {
+      final d = itemDoc.data() as Map<String, dynamic>;
+      final b = (d['brandName'] ?? d['brand'] ?? '').toString().trim();
+      if (b.isNotEmpty) uniqueBrands.add(b);
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: _toggle,
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 10, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: primaryColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.devices_rounded,
+                      color: primaryColor,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          group.categoryName,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${uniqueBrands.length} Brand${uniqueBrands.length == 1 ? '' : 's'} · ${group.items.length} Model${group.items.length == 1 ? '' : 's'}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: widget.onAddBrand,
+                    icon: Icon(
+                      Icons.add_rounded,
+                      size: 16,
+                      color: primaryColor,
+                    ),
+                    label: Text(
+                      'Add Brand',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: primaryColor,
+                      ),
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      backgroundColor: primaryColor.withValues(alpha: 0.08),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _isExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: const Color(0xFF64748B),
+                    size: 24,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_isExpanded) ...[
+            const Divider(height: 1, color: Color(0xFFF1F5F9)),
+            ...group.items.asMap().entries.map((entry) {
+              final idx = entry.key;
+              final doc = entry.value;
+              final data = doc.data() as Map<String, dynamic>;
+              final brand =
+                  (data['brandName'] ?? data['brand'] ?? 'N/A').toString();
+              final model = (data['model'] ?? 'N/A').toString();
+              return Column(
+                children: [
+                  if (idx > 0)
+                    const Divider(
+                      height: 1,
+                      indent: 16,
+                      endIndent: 16,
+                      color: Color(0xFFF1F5F9),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: primaryColor.withValues(alpha: 0.55),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '$brand · $model',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1E293B),
+                                ),
+                              ),
+                              Text(
+                                'ID: ${doc.id}',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  color: Color(0xFF94A3B8),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.edit_rounded,
+                            color: primaryColor,
+                            size: 19,
+                          ),
+                          onPressed: () => widget.onEditItem(doc.id, data),
+                          tooltip: 'Edit',
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            color: errorColor,
+                            size: 19,
+                          ),
+                          onPressed: () => widget.onDeleteItem(doc.id, brand),
+                          tooltip: 'Delete',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DeviceCategoryGroup {
+  final String categoryKey;
+  final String categoryName;
+  final List<QueryDocumentSnapshot> items = [];
+
+  _DeviceCategoryGroup({
+    required this.categoryKey,
+    required this.categoryName,
+  });
 }
 
 class _FieldLabel extends StatelessWidget {

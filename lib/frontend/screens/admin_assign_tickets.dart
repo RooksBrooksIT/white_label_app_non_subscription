@@ -941,6 +941,7 @@ class _CreateTicketsState extends State<CreateTickets> {
           customerName: customerDisplayName,
           customerId: customerIdToUse,
           additionalData: {
+            'eventId': 'assign_eng_${generatedTicketId}_${_selectedEngineer!.trim()}',
             'processed': false,
             'status': 'pending',
             'expectedVisitDate': visitDateStr,
@@ -963,6 +964,7 @@ class _CreateTicketsState extends State<CreateTickets> {
             engineerName: _selectedEngineer!.trim(),
             type: 'visit_scheduled',
             additionalData: {
+              'eventId': 'visit_scheduled_$generatedTicketId',
               'expectedVisitDate': visitDateStr,
               'expectedVisitTime': visitTimeStr,
               'visitNotes': _visitNotesController.text.trim(),
@@ -997,6 +999,7 @@ class _CreateTicketsState extends State<CreateTickets> {
             customerName: customerDisplayName,
             customerId: customerIdToUse,
             additionalData: {
+              'eventId': 'assign_helper_${generatedTicketId}_${_selectedHelper!.trim()}',
               'processed': false,
               'status': 'pending',
               'role': 'helper',

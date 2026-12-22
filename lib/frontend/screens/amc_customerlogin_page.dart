@@ -30,12 +30,17 @@ class _AMCLoginPageState extends State<AMCLoginPage>
   }
 
   Future<void> _checkLoginStatus() async {
-    String? email = await AMCLoginBackend.checkLoginStatus();
+    final statusResult = await AMCLoginBackend.checkLoginStatusWithStatus();
+    if (!mounted) return;
+    final String? email = statusResult['email'] as String?;
 
     if (email != null) {
-      if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (context) => AMCCustomerMainPage()),
+      );
+    } else if (statusResult['isDeactivated'] == true) {
+      _showDeactivatedDialog(
+        'Your account has been deactivated. Please contact your organization.',
       );
     }
   }
@@ -69,11 +74,63 @@ class _AMCLoginPageState extends State<AMCLoginPage>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         NotificationService.instance.markNavigationReadyAndConsumePending();
       });
+    } else if (result['isDeactivated'] == true) {
+      _showDeactivatedDialog(
+        result['message'] ??
+            'Your account has been deactivated. Please contact your organization.',
+      );
     } else {
       _showSnackBar(result['message']);
     }
 
     if (mounted) setState(() => _isLoading = false);
+  }
+
+  void _showDeactivatedDialog(String message) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEE2E2),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.block_rounded,
+                color: Color(0xFFDC2626),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'Account Deactivated',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: Text(message),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F172A),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showSnackBar(String message) {

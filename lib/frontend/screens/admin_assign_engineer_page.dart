@@ -46,10 +46,19 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
   bool _isTicketCancelled = false;
   String _cancellationReason = '';
   Map<String, dynamic>? _existingTicketData;
+  late final Future<DocumentSnapshot> _helperTicketFuture;
+  late final Stream<QuerySnapshot> _helperEngineersStream;
 
   @override
   void initState() {
     super.initState();
+    _helperTicketFuture = FirestoreService.instance
+        .collection('Admin_ticket_entry')
+        .doc(widget.customer.bookingId)
+        .get();
+    _helperEngineersStream = FirestoreService.instance
+        .collection('EngineerLogin')
+        .snapshots();
     _loadInitialData();
   }
 
@@ -62,10 +71,18 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
 
   Future<void> _loadInitialData() async {
     try {
-      // 1. Fetch Engineers list
-      final snapshot = await FirestoreService.instance
-          .collection('EngineerLogin')
-          .get();
+      // 1 & 2. Fetch Engineers list and existing ticket data in parallel
+      final initialResults = await Future.wait([
+        FirestoreService.instance.collection('EngineerLogin').get(),
+        FirestoreService.instance
+            .collection('Admin_ticket_entry')
+            .doc(widget.customer.bookingId)
+            .get(),
+      ]);
+      final snapshot = initialResults[0] as QuerySnapshot<Map<String, dynamic>>;
+      final ticketDoc =
+          initialResults[1] as DocumentSnapshot<Map<String, dynamic>>;
+
       final engineers = <Map<String, dynamic>>[];
       for (var doc in snapshot.docs) {
         final data = doc.data();
@@ -91,12 +108,6 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
           });
         }
       }
-
-      // 2. Fetch existing ticket data to pre-populate or check cancellation
-      final ticketDoc = await FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .doc(widget.customer.bookingId)
-          .get();
 
       Map<String, dynamic>? ticketData;
       if (ticketDoc.exists && ticketDoc.data() != null) {
@@ -1302,6 +1313,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
   }
 
   Future<void> _confirmAssignmentAndSchedule() async {
+    if (_isAssigning) return;
     setState(() => _isAssigning = true);
     try {
       final bookingId = widget.customer.bookingId;
@@ -1434,6 +1446,58 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
             .set(updateData, SetOptions(merge: true));
       } catch (_) {}
 
+      // Only notify the customer after the persisted ticket record confirms
+      // the assignment. The admin list can read either mirrored collection.
+      final persistedTicket = await docRef.get(
+        const GetOptions(source: Source.server),
+      );
+      final persistedRaisedTicket = await FirestoreService.instance
+          .collection('Raised_tickets')
+          .doc(bookingId)
+          .get(const GetOptions(source: Source.server));
+      final persistedData = persistedTicket.data();
+      final persistedRaisedData = persistedRaisedTicket.data();
+      final persistedEngineer = (persistedData?['assignedEmployee'] ??
+              persistedData?['assignedEngineer'] ??
+              '')
+          .toString()
+          .trim();
+      final persistedEngineerId =
+          (persistedData?['assignedEngineerId'] ?? '').toString().trim();
+      final persistedStatus = (persistedData?['adminStatus'] ??
+              persistedData?['engineerStatus'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final raisedEngineer = (persistedRaisedData?['assignedEmployee'] ??
+              persistedRaisedData?['assignedEngineer'] ??
+              '')
+          .toString()
+          .trim();
+      final raisedEngineerId =
+          (persistedRaisedData?['assignedEngineerId'] ?? '').toString().trim();
+      final raisedStatus = (persistedRaisedData?['adminStatus'] ??
+              persistedRaisedData?['engineerStatus'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (!persistedTicket.exists ||
+          !persistedRaisedTicket.exists ||
+          persistedEngineer.toLowerCase() != primaryName.toLowerCase() ||
+          persistedEngineer.toLowerCase() == 'not assigned' ||
+          persistedEngineer.toLowerCase() == 'null' ||
+          persistedEngineerId != (_selectedEngineerId ?? primaryName) ||
+          persistedStatus != 'assigned' ||
+          raisedEngineer.toLowerCase() != primaryName.toLowerCase() ||
+          raisedEngineerId != (_selectedEngineerId ?? primaryName) ||
+          raisedStatus != 'assigned') {
+        throw Exception(
+          'The ticket assignment could not be confirmed. No customer assignment notification was sent.',
+        );
+      }
+
       // 1. Dispatch Customer Notification
       final customerTitle = isRescheduled
           ? 'Service Visit Rescheduled'
@@ -1441,6 +1505,8 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
       final customerBody = isRescheduled
           ? 'Your service visit for ticket $bookingId has been rescheduled to $dateStr at $timeStr.'
           : 'Your ticket $bookingId has been assigned to Engineer $primaryName. Expected visit: $dateStr at $timeStr.';
+      final customerAssignmentEventId =
+          '${isRescheduled ? 'visit_rescheduled' : 'visit_scheduled'}_${bookingId}_${dateStr}_$timeStr';
 
       await NotificationService.sendNotificationToFirestore(
         audience: 'customer',
@@ -1451,7 +1517,9 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
         type: isRescheduled ? 'visit_rescheduled' : 'visit_scheduled',
         customerName: widget.customer.customerName,
         engineerName: primaryName,
+        notificationId: customerAssignmentEventId,
         additionalData: {
+          'eventId': customerAssignmentEventId,
           'expectedVisitDate': dateStr,
           'expectedVisitTime': timeStr,
           'visitNotes': notes,
@@ -1478,6 +1546,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
         customerId: widget.customer.customerid,
         customerName: widget.customer.customerName,
         additionalData: {
+          'eventId': 'assign_eng_${bookingId}_${primaryName}_${dateStr}_$timeStr',
           'processed': false,
           'status': 'pending',
           'expectedVisitDate': dateStr,
@@ -1504,6 +1573,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
           customerId: widget.customer.customerid,
           customerName: widget.customer.customerName,
           additionalData: {
+            'eventId': 'assign_helper_${bookingId}_${helperName}_${dateStr}_$timeStr',
             'processed': false,
             'status': 'pending',
             'role': 'helper',
@@ -1560,10 +1630,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
     final primaryColor = Theme.of(context).primaryColor;
 
     return FutureBuilder<DocumentSnapshot>(
-      future: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .doc(widget.customer.bookingId)
-          .get(),
+      future: _helperTicketFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(
@@ -1645,9 +1712,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
               ),
               const SizedBox(height: 8),
               StreamBuilder<QuerySnapshot>(
-                stream: FirestoreService.instance
-                    .collection('EngineerLogin')
-                    .snapshots(),
+                stream: _helperEngineersStream,
                 builder: (context, engineerSnapshot) {
                   if (engineerSnapshot.connectionState ==
                       ConnectionState.waiting) {
@@ -1658,6 +1723,7 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
                   }
                   final engineerDocs = engineerSnapshot.data?.docs ?? [];
                   return DropdownButtonFormField<String>(
+                    isExpanded: true,
                     decoration: InputDecoration(
                       filled: true,
                       fillColor: const Color(0xFFF8FAFC),

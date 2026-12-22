@@ -53,9 +53,14 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
       ? _completedStatusFilterOptions
       : _currentStatusFilterOptions;
 
+  late final Stream<QuerySnapshot> _ticketsStream;
+
   @override
   void initState() {
     super.initState();
+    _ticketsStream = FirestoreService.instance
+        .collection('Admin_ticket_entry')
+        .snapshots();
     _fetchEngineerUsernames();
   }
 
@@ -722,9 +727,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
 
   Widget _buildUpdatesStream(Color primaryColor) {
     return StreamBuilder<QuerySnapshot>(
-      stream: FirestoreService.instance
-          .collection('Admin_ticket_entry')
-          .snapshots(),
+      stream: _ticketsStream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData) {
@@ -1784,6 +1787,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                                 )
                               else
                                 DropdownButtonFormField<String>(
+                                  isExpanded: true,
                                   decoration: InputDecoration(
                                     labelText: 'Status',
                                     labelStyle: GoogleFonts.inter(
@@ -2784,13 +2788,15 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
   void _showFilterBottomSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (context) {
-        return Container(
-          padding: const EdgeInsets.all(24),
-          child: Column(
+        return SingleChildScrollView(
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2804,6 +2810,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
               ),
               const SizedBox(height: 20),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 decoration: InputDecoration(
                   labelText: 'Filter by Engineer',
                   labelStyle: GoogleFonts.inter(color: const Color(0xFF64748B)),
@@ -2852,6 +2859,7 @@ class _EngineerUpdatesState extends State<EngineerUpdates> {
                 ),
               ),
             ],
+          ),
           ),
         );
       },

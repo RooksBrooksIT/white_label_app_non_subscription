@@ -414,6 +414,7 @@ class ReminderRecord {
   final bool emailChannel;
   final String assignedStaffId;
   final String assignedStaffName;
+  final String linkedTicketId;
   final String notes;
   final List<ReminderAttachment> attachments;
   final int timezoneOffsetMinutes;
@@ -453,6 +454,7 @@ class ReminderRecord {
     this.emailChannel = true,
     this.assignedStaffId = '',
     this.assignedStaffName = '',
+    this.linkedTicketId = '',
     this.notes = '',
     this.attachments = const [],
     this.timezoneOffsetMinutes = 0,
@@ -572,6 +574,7 @@ class ReminderRecord {
       emailChannel: channels['email'] != false,
       assignedStaffId: (data['assignedStaffId'] ?? '').toString(),
       assignedStaffName: (data['assignedStaffName'] ?? '').toString(),
+      linkedTicketId: (data['linkedTicketId'] ?? '').toString(),
       notes: (data['notes'] ?? '').toString(),
       attachments: rawAttachments,
       timezoneOffsetMinutes:

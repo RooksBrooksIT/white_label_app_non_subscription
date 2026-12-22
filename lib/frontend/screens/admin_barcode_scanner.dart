@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:subscription_rooks_app/frontend/screens/admin_view_barcode_details.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import '../../utils/responsive_wrapper.dart';
 
@@ -20,6 +21,7 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
   // ── State ──────────────────────────────────────
   String? scannedCode;
   bool _isScanning = true;
+  bool _isCheckingBarcode = false;
   FirestoreService? _firestore;
   MobileScannerController? _scannerController;
 
@@ -64,6 +66,82 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
       _firestore = FirestoreService.instance;
     } catch (e) {
       debugPrint('Firestore init error: $e');
+    }
+  }
+
+  Future<void> _handleScannedBarcode(String rawCode) async {
+    final cleanCode = rawCode.trim();
+    if (cleanCode.isEmpty || _isCheckingBarcode) return;
+
+    setState(() {
+      _isCheckingBarcode = true;
+      _isScanning = false;
+    });
+    _scannerController?.stop();
+
+    try {
+      _firestore ??= FirestoreService.instance;
+      final existingSnap = await _firestore!
+          .collection('Barcode_Scanning_Details')
+          .where('barcode', isEqualTo: cleanCode)
+          .limit(1)
+          .get();
+
+      if (!mounted) return;
+
+      if (existingSnap.docs.isNotEmpty) {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            title: const Text(
+              'Barcode Already Registered',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            content: Text(
+              'The scanned barcode ($cleanCode) has already been scanned and registered.',
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+
+        if (!mounted) return;
+        setState(() => _isCheckingBarcode = false);
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AdminViewBarcodeDetails(initialBarcode: cleanCode),
+          ),
+        );
+        if (mounted) {
+          _resetForm();
+        }
+        return;
+      }
+
+      setState(() {
+        scannedCode = cleanCode;
+        _isCheckingBarcode = false;
+      });
+    } catch (e) {
+      debugPrint('Error checking existing barcode: $e');
+      if (!mounted) return;
+      setState(() {
+        scannedCode = cleanCode;
+        _isCheckingBarcode = false;
+      });
     }
   }
 
@@ -551,15 +629,13 @@ class _AdminBarcodeScannerState extends State<AdminBarcodeScanner> {
                 MobileScanner(
                   controller: _scannerController,
                   onDetect: (capture) {
-                    if (!_isScanning) return;
+                    if (!_isScanning || _isCheckingBarcode) return;
                     for (final barcode in capture.barcodes) {
                       final code = barcode.rawValue;
-                      if (code != null && scannedCode == null) {
-                        setState(() {
-                          scannedCode = code;
-                          _isScanning = false;
-                        });
-                        _scannerController?.stop();
+                      if (code != null &&
+                          code.trim().isNotEmpty &&
+                          scannedCode == null) {
+                        _handleScannedBarcode(code);
                         break;
                       }
                     }

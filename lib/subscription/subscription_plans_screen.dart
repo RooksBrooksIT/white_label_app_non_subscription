@@ -62,6 +62,20 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
   static const String _businessPhoneClean = '+917358677670';
   static const String _businessEmail = 'support@rookstechnologies.com';
 
+  int _resolveDisplayMonthlyPrice(Map<String, dynamic> plan) {
+    final monthlyPrice = (plan['monthlyPrice'] as num?)?.toInt() ?? 0;
+    if (_billingDuration == BillingDuration.yearly) {
+      return monthlyPrice == 1
+          ? 1
+          : (monthlyPrice == 99
+                ? 83
+                : (monthlyPrice == 199
+                      ? 165
+                      : (monthlyPrice == 299 ? 249 : monthlyPrice)));
+    }
+    return monthlyPrice;
+  }
+
   // Plan data for Paid tiers & Enterprise
   final List<Map<String, dynamic>> plans = [
     {
@@ -1968,7 +1982,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                             Text(
                               isEnterprise
                                   ? 'Custom Plan'
-                                  : '₹${plan['monthlyPrice']}/month',
+                                  : '₹${_resolveDisplayMonthlyPrice(plan)}/month',
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,
@@ -2574,24 +2588,18 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
     if (isYearly) {
       totalPrice = (plan['yearlyPrice'] as num?)?.toInt() ?? 0;
       totalOriginal = (plan['yearlyOriginalPrice'] as num?)?.toInt();
-      displayPerMonth = monthlyPrice == 1
-          ? 1
-          : (monthlyPrice == 99
-                ? 83
-                : (monthlyPrice == 199
-                      ? 165
-                      : (monthlyPrice == 299 ? 249 : monthlyPrice)));
+      displayPerMonth = _resolveDisplayMonthlyPrice(plan);
       billingCycleText =
           'Billed ₹$totalPrice annually (${totalOriginal != null && totalOriginal > totalPrice ? 'Save ₹${totalOriginal - totalPrice}' : ''})';
     } else if (isSixMonths) {
       totalPrice = (plan['sixMonthPrice'] as num?)?.toInt() ?? 0;
       totalOriginal = (plan['sixMonthOriginalPrice'] as num?)?.toInt();
-      displayPerMonth = monthlyPrice;
+      displayPerMonth = _resolveDisplayMonthlyPrice(plan);
       billingCycleText = 'Billed ₹$totalPrice every 6 months';
     } else {
       totalPrice = monthlyPrice;
       totalOriginal = monthlyOriginal;
-      displayPerMonth = monthlyPrice;
+      displayPerMonth = _resolveDisplayMonthlyPrice(plan);
       billingCycleText = 'Billed monthly, cancel anytime';
     }
 

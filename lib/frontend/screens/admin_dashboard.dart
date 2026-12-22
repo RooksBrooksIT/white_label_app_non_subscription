@@ -14,6 +14,7 @@ import 'package:intl/intl.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_brandandmodel_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_attendance_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_attendance_reports.dart';
+import 'package:subscription_rooks_app/services/attendance_alert_service.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_create_amc_customer.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_create_engineer.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_customer_report_page.dart';
@@ -21,6 +22,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_geo_location_scree
 import 'package:subscription_rooks_app/frontend/screens/admin_view_barcode_details.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_view_engineer_updates.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart';
+import 'package:subscription_rooks_app/frontend/screens/admin_tickets_report_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/barcode_identifier.dart';
 import 'package:subscription_rooks_app/frontend/screens/role_selection_screen.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
@@ -42,6 +44,7 @@ import 'package:subscription_rooks_app/frontend/screens/reminders/create_edit_re
 import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
 import 'package:subscription_rooks_app/services/reminder_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:subscription_rooks_app/services/app_tour_service.dart';
 import 'package:subscription_rooks_app/widgets/interactive_tour/tour_step_model.dart';
 
@@ -52,7 +55,8 @@ class admindashboard extends StatefulWidget {
   _admindashboardState createState() => _admindashboardState();
 }
 
-class _admindashboardState extends State<admindashboard> {
+class _admindashboardState extends State<admindashboard>
+    with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int engineerUpdateCount = 0;
   int totalCustomers = 0;
@@ -72,7 +76,14 @@ class _admindashboardState extends State<admindashboard> {
   bool _hasGeoLocationFeature = true;
   bool _hasRemindersFeature = false;
   StreamSubscription<QuerySnapshot>? _adminNotificationSubscription;
+  final List<StreamSubscription<dynamic>> _dashboardSubscriptions = [];
   File? _cachedLogoFile;
+  Future<String>? _appVersionFuture;
+
+  Future<String> get _resolvedAppVersionFuture => _appVersionFuture ??=
+      PackageInfo.fromPlatform()
+          .then((info) => info.version.split('+').first.trim())
+          .catchError((_) => '');
 
   // Dynamic Color Palette from ThemeService
   late Color primaryColor;
@@ -93,12 +104,17 @@ class _admindashboardState extends State<admindashboard> {
   @override
   void initState() {
     super.initState();
+    _appVersionFuture ??= PackageInfo.fromPlatform()
+        .then((info) => info.version.split('+').first.trim())
+        .catchError((_) => '');
     _cachedLogoFile = StorageService.instance.getSyncCachedLogoFile();
     _loadBrandingLogo();
     _initStreams();
     _loadAdminData();
     NotificationService.instance.initialize();
     ThemeService.instance.addListener(_onThemeChanged);
+    WidgetsBinding.instance.addObserver(this);
+    _startAttendanceAlertMonitoring();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(milliseconds: 900), () {
@@ -116,8 +132,17 @@ class _admindashboardState extends State<admindashboard> {
 
   Future<void> _loadBrandingLogo({bool forceRefresh = false}) async {
     try {
+      final currentUrl = _profileImageUrl();
+      if (currentUrl == null || currentUrl.isEmpty) {
+        if (mounted && _cachedLogoFile != null) {
+          setState(() {
+            _cachedLogoFile = null;
+          });
+        }
+        return;
+      }
       final file = await StorageService.instance.getCachedLogoFile(
-        logoUrl: _profileImageUrl(),
+        logoUrl: currentUrl,
         forceRefresh: forceRefresh,
       );
       if (mounted && file != null) {
@@ -136,28 +161,50 @@ class _admindashboardState extends State<admindashboard> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    AttendanceAlertService.instance.stopMonitoring();
     ThemeService.instance.removeListener(_onThemeChanged);
     _adminNotificationSubscription?.cancel();
+    for (final sub in _dashboardSubscriptions) {
+      sub.cancel();
+    }
+    _dashboardSubscriptions.clear();
     super.dispose();
   }
 
   void _initStreams() {
     _initAdminNotificationListener();
-    AdminDashboardBackend.getEngineerUpdateCountStream().listen((count) {
-      if (mounted) setState(() => engineerUpdateCount = count);
-    });
-    AdminDashboardBackend.getTotalCustomersStream().listen((count) {
-      if (mounted) setState(() => totalCustomers = count);
-    });
-    AdminDashboardBackend.getActiveEngineersStream().listen((count) {
-      if (mounted) setState(() => activeEngineers = count);
-    });
-    AdminDashboardBackend.getTotalEngineersStream().listen((count) {
-      if (mounted) setState(() => totalEngineers = count);
-    });
-    AdminDashboardBackend.getPendingTicketsStream().listen((count) {
-      if (mounted) setState(() => pendingTickets = count);
-    });
+    for (final sub in _dashboardSubscriptions) {
+      sub.cancel();
+    }
+    _dashboardSubscriptions.clear();
+    _dashboardSubscriptions.addAll([
+      AdminDashboardBackend.getEngineerUpdateCountStream().listen((count) {
+        if (mounted && engineerUpdateCount != count) {
+          setState(() => engineerUpdateCount = count);
+        }
+      }),
+      AdminDashboardBackend.getTotalCustomersStream().listen((count) {
+        if (mounted && totalCustomers != count) {
+          setState(() => totalCustomers = count);
+        }
+      }),
+      AdminDashboardBackend.getActiveEngineersStream().listen((count) {
+        if (mounted && activeEngineers != count) {
+          setState(() => activeEngineers = count);
+        }
+      }),
+      AdminDashboardBackend.getTotalEngineersStream().listen((count) {
+        if (mounted && totalEngineers != count) {
+          setState(() => totalEngineers = count);
+        }
+      }),
+      AdminDashboardBackend.getPendingTicketsStream().listen((count) {
+        if (mounted && pendingTickets != count) {
+          setState(() => pendingTickets = count);
+        }
+      }),
+    ]);
   }
 
   void _initAdminNotificationListener() async {
@@ -296,6 +343,89 @@ class _admindashboardState extends State<admindashboard> {
         });
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      AttendanceAlertService.instance.onAppResumed();
+    }
+  }
+
+  void _startAttendanceAlertMonitoring([String? tenantOverride]) {
+    final tenantId = (tenantOverride ?? ThemeService.instance.databaseName)
+        .trim();
+    AttendanceAlertService.instance.startMonitoring(
+      tenantId: tenantId,
+      hasAttendanceFeature: _hasAttendanceFeature,
+      onMissingAttendanceAlert: () {
+        if (mounted) {
+          _showAttendanceMissingAlertDialog();
+        }
+      },
+    );
+  }
+
+  void _showAttendanceMissingAlertDialog() {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.warning_amber_rounded,
+                color: Color(0xFFD97706),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'Attendance Missing Alert',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Daily attendance has not been recorded yet for today (4:30 PM reminder). Please complete today\'s attendance entry.',
+          style: TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Dismiss'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AdminAttendancePage(),
+                ),
+              );
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryColor,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('Mark Attendance'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _loadAdminData() async {
     final prefs = await SharedPreferences.getInstance();
     final currentTenantId =
@@ -311,8 +441,12 @@ class _admindashboardState extends State<admindashboard> {
         setState(() {});
       }
     }
-    final profile = await AdminDashboardBackend.getAdminProfile();
-    final code = await AdminDashboardBackend.getReferralCode();
+    final adminMetaResults = await Future.wait([
+      AdminDashboardBackend.getAdminProfile(),
+      AdminDashboardBackend.getReferralCode(),
+    ]);
+    final profile = adminMetaResults[0] as Map<String, String>;
+    final code = adminMetaResults[1] as String;
     if (mounted) {
       setState(() {
         adminName = profile['name']!;
@@ -358,9 +492,10 @@ class _admindashboardState extends State<admindashboard> {
           final actualAppId = await FirestoreService.instance
               .getActiveSubscriptionAppId(tenantId: tenantId, appId: appId);
 
-          FirestoreService.instance
-              .streamTenantSubscription(tenantId, appId: actualAppId)
-              .listen((data) {
+          _dashboardSubscriptions.add(
+            FirestoreService.instance
+                .streamTenantSubscription(tenantId, appId: actualAppId)
+                .listen((data) {
                 if (mounted) {
                   setState(() {
                     if (data != null) {
@@ -417,7 +552,8 @@ class _admindashboardState extends State<admindashboard> {
                     }
                   });
                 }
-              });
+              }),
+          );
         } catch (e) {
           debugPrint('Error loading subscription info: $e');
         }
@@ -485,6 +621,11 @@ class _admindashboardState extends State<admindashboard> {
     required double radius,
     required double iconSize,
   }) {
+    final remoteUrl = _profileImageUrl();
+    if (remoteUrl == null || remoteUrl.isEmpty) {
+      return Icon(Icons.person_rounded, color: Colors.white, size: iconSize);
+    }
+
     // 1. If local cached logo file exists, display immediately with zero delay!
     if (_cachedLogoFile != null && _cachedLogoFile!.existsSync()) {
       return Image.file(
@@ -511,20 +652,14 @@ class _admindashboardState extends State<admindashboard> {
     }
 
     // 3. Fallback to network image if remote URL exists while cache resolves
-    final remoteUrl = _profileImageUrl();
-    if (remoteUrl != null && remoteUrl.isNotEmpty) {
-      return Image.network(
-        remoteUrl,
-        width: radius * 2,
-        height: radius * 2,
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) =>
-            Icon(Icons.person_rounded, color: Colors.white, size: iconSize),
-      );
-    }
-
-    // 4. Default fallback icon
-    return Icon(Icons.person_rounded, color: Colors.white, size: iconSize);
+    return Image.network(
+      remoteUrl,
+      width: radius * 2,
+      height: radius * 2,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) =>
+          Icon(Icons.person_rounded, color: Colors.white, size: iconSize),
+    );
   }
 
   void _navigateToCreateTicket() {
@@ -639,13 +774,44 @@ class _admindashboardState extends State<admindashboard> {
                 icon: Icons.history_rounded,
                 iconColor: const Color(0xFFE17055),
                 badge: engineerUpdateCount > 0
-                    ? '$engineerUpdateCount Updates'
+                    ? '$engineerUpdateCount'
                     : null,
                 badgeColor: const Color(0xFFFF7675),
                 onTap: () {
                   Navigator.push(
                     context,
                     MaterialPageRoute(builder: (context) => EngineerUpdates()),
+                  );
+                },
+              ),
+              DomainSubItem(
+                title: 'Complete Tickets',
+                subtitle: 'View all completed and delivered tickets',
+                icon: Icons.task_alt_rounded,
+                iconColor: const Color(0xFF10B981),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const AdminPage_CusDetails(
+                        statusFilter: 'Completed',
+                        completedOnlyMode: true,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              DomainSubItem(
+                title: 'Tickets Reports',
+                subtitle: 'Search, filter & export ticket PDF reports',
+                icon: Icons.assessment_rounded,
+                iconColor: const Color(0xFF7C3AED),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const AdminTicketsReportPage(),
+                    ),
                   );
                 },
               ),
@@ -687,10 +853,10 @@ class _admindashboardState extends State<admindashboard> {
       TourStep(
         id: 'financials_analytics',
         targetKey: _financialsTourKey,
-        category: '💳 Financials & Receipts',
-        title: 'Financials & Analytics',
+        category: '💳 Subscription',
+        title: 'Subscription History',
         description:
-            'Track customer payment receipts, review transaction history, export reports, and manage customer refunds with bank reconciliation.',
+            'View your subscription plan, billing details, renewal dates, included features, and plan limits.',
         icon: Icons.receipt_long_rounded,
         accentColor: const Color(0xFFE65100),
       ),
@@ -744,13 +910,44 @@ class _admindashboardState extends State<admindashboard> {
             icon: Icons.history_rounded,
             iconColor: const Color(0xFFE17055),
             badge: engineerUpdateCount > 0
-                ? '$engineerUpdateCount Updates'
+                ? '$engineerUpdateCount'
                 : null,
             badgeColor: const Color(0xFFFF7675),
             onTap: () {
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (context) => EngineerUpdates()),
+              );
+            },
+          ),
+          DomainSubItem(
+            title: 'Complete Tickets',
+            subtitle: 'View all completed and delivered tickets',
+            icon: Icons.task_alt_rounded,
+            iconColor: const Color(0xFF10B981),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AdminPage_CusDetails(
+                    statusFilter: 'Completed',
+                    completedOnlyMode: true,
+                  ),
+                ),
+              );
+            },
+          ),
+          DomainSubItem(
+            title: 'Tickets Reports',
+            subtitle: 'Search, filter & export ticket PDF reports',
+            icon: Icons.assessment_rounded,
+            iconColor: const Color(0xFF7C3AED),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AdminTicketsReportPage(),
+                ),
               );
             },
           ),
@@ -967,17 +1164,25 @@ class _admindashboardState extends State<admindashboard> {
       ),
       DomainModel(
         id: 'financials',
-        title: 'Financials & Analytics',
-        description: 'Transactions, payment receipts & work analytics',
+        title: 'Subscription History',
+        description: 'Subscription plans, billing details & plan limits',
         icon: Icons.receipt_long_rounded,
         backgroundColor: const Color(0xFFFFF3E0), // Soft warm peach
         iconColor: const Color(0xFFE65100),
         textColor: const Color(0xFFBF360C),
         badgeText: '1 module',
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => const AdminTransactionsScreen(),
+            ),
+          );
+        },
         items: [
           DomainSubItem(
-            title: 'Transactions',
-            subtitle: 'Payment receipts & refund logs',
+            title: 'Subscription History',
+            subtitle: 'Subscription plans, billing details & plan limits',
             icon: Icons.account_balance_wallet_rounded,
             iconColor: const Color(0xFF00B894),
             onTap: () {
@@ -1965,13 +2170,22 @@ class _admindashboardState extends State<admindashboard> {
                 ),
                 const SizedBox(height: 24),
                 Center(
-                  child: Text(
-                    'Version 1.0.0',
-                    style: TextStyle(
-                      color: textLightColor.withValues(alpha: 0.5),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: FutureBuilder<String>(
+                    future: _resolvedAppVersionFuture,
+                    builder: (context, snapshot) {
+                      final versionName = (snapshot.data ?? '').trim();
+                      if (versionName.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Text(
+                        'Version $versionName',
+                        style: TextStyle(
+                          color: textLightColor.withValues(alpha: 0.5),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -3183,14 +3397,35 @@ class _DomainDetailPageState extends State<DomainDetailPage> {
     });
   }
 
+  String _ticketLifecycleGuideKey(SharedPreferences prefs) {
+    final uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    final email =
+        (prefs.getString('admin_email') ??
+                prefs.getString('userEmail') ??
+                FirebaseAuth.instance.currentUser?.email ??
+                '')
+            .trim()
+            .toLowerCase();
+    final tenantId =
+        (prefs.getString('tenantId') ??
+                prefs.getString('databaseName') ??
+                ThemeService.instance.databaseName)
+            .trim();
+    final userIdentity = uid.isNotEmpty
+        ? uid
+        : (email.isNotEmpty ? email : tenantId);
+    return userIdentity.isNotEmpty
+        ? 'hasSeenTicketLifecycleGuide_$userIdentity'
+        : 'hasSeenTicketLifecycleGuide';
+  }
+
   Future<void> _checkGuidePreference() async {
     if (widget.domain.id != 'tickets') return;
-    if (widget.initialShowGuide) {
-      if (mounted) setState(() => _showLifecycleGuide = true);
-      return;
-    }
     final prefs = await SharedPreferences.getInstance();
-    final hasSeen = prefs.getBool('hasSeenTicketLifecycleGuide') ?? false;
+    final userKey = _ticketLifecycleGuideKey(prefs);
+    final hasSeen =
+        (prefs.getBool(userKey) ?? false) ||
+        (prefs.getBool('hasSeenTicketLifecycleGuide') ?? false);
     if (mounted) {
       setState(() {
         _showLifecycleGuide = !hasSeen;
@@ -3200,7 +3435,11 @@ class _DomainDetailPageState extends State<DomainDetailPage> {
 
   Future<void> _dismissGuide() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('hasSeenTicketLifecycleGuide', true);
+    final userKey = _ticketLifecycleGuideKey(prefs);
+    await Future.wait([
+      prefs.setBool(userKey, true),
+      prefs.setBool('hasSeenTicketLifecycleGuide', true),
+    ]);
     if (mounted) {
       setState(() {
         _showLifecycleGuide = false;

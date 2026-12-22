@@ -1,18 +1,48 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
 
 class AMCLoginBackend {
-  static Future<String?> checkLoginStatus() async {
+  static Future<Map<String, dynamic>> checkLoginStatusWithStatus() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     final isExplicitlyLoggedIn = prefs.getBool(AuthStateService.kIsLoggedIn) ?? false;
     final role = prefs.getString(AuthStateService.kUserRole);
     final email = prefs.getString(AuthStateService.kCustomerEmail) ?? prefs.getString('email');
     if (email != null && email.isNotEmpty && (isExplicitlyLoggedIn ? role == 'customer' : true)) {
-      return email;
+      final tenantId = (prefs.getString(AuthStateService.kTenantId) ??
+              prefs.getString(AuthStateService.kDatabaseName) ??
+              '')
+          .trim();
+      final custId = (prefs.getString('customerId') ?? '').trim();
+
+      final isActive =
+          tenantId.isNotEmpty &&
+          tenantId != 'global_user_directory' &&
+          await AuthStateService.instance.isCustomerAccountVerifiedActive(
+            tenantId: tenantId,
+            email: email,
+            customerId: custId,
+          );
+
+      if (!isActive) {
+        await AuthStateService.instance.clearLocalSession();
+        try {
+          await FirebaseAuth.instance.signOut();
+        } catch (_) {}
+        return {'email': null, 'isDeactivated': true};
+      }
+
+      return {'email': email, 'isDeactivated': false};
     }
-    return null;
+    return {'email': null, 'isDeactivated': false};
+  }
+
+  static Future<String?> checkLoginStatus() async {
+    final res = await checkLoginStatusWithStatus();
+    return res['email'] as String?;
   }
 
   static Future<Map<String, dynamic>> login(
@@ -90,6 +120,26 @@ class AMCLoginBackend {
       }
 
       if (userDocs.isNotEmpty) {
+        // Fetch latest AMC_user doc from server to validate status
+        Map<String, dynamic> userData = userDocs.first.data();
+        try {
+          final freshSnap = await userDocs.first.reference.get(
+            const GetOptions(source: Source.server),
+          );
+          if (freshSnap.exists && freshSnap.data() != null) {
+            userData = freshSnap.data()!;
+          }
+        } catch (_) {}
+
+        if (!AuthStateService.isCustomerStatusActive(userData)) {
+          return {
+            'success': false,
+            'isDeactivated': true,
+            'message':
+                'Your account has been deactivated. Please contact your organization.',
+          };
+        }
+
         // 3. Check Organization Subscription
         final isSubscribed = await FirestoreService.instance.isTenantActive(
           tenantId: tenantId,
@@ -103,39 +153,53 @@ class AMCLoginBackend {
           };
         }
 
-        final userData = userDocs.first.data();
         final resolvedEmail =
             (userData['email'] ?? '').toString().trim().toLowerCase();
         final sessionEmail = resolvedEmail.isNotEmpty
             ? resolvedEmail
             : (userData['name'] ?? rawInput).toString().trim();
+        final resolvedName = (userData['name'] ?? 'Guest').toString().trim();
+        final userId = (userData['Id'] ?? userDocs.first.id).toString().trim();
+        final resolvedPhone =
+            (userData['Phone Number'] ?? userData['phonenumber'])
+                ?.toString()
+                .trim() ??
+            '';
 
         SharedPreferences prefs = await SharedPreferences.getInstance();
-        await prefs.setString('email', sessionEmail);
-        await prefs.setString('tenantId', tenantId); // Store tenant association
-        await prefs.setBool('app_is_registered', true);
-        await prefs.setString('user_role', 'customer');
-        await prefs.setString('last_role', 'customer');
-
-        // Save persistent session via AuthStateService
-        await AuthStateService.instance.saveCustomerSession(
-          email: sessionEmail,
-          tenantId: tenantId,
-        );
-
-        // Sync branding configuration immediately
-        await FirestoreService.instance.syncBranding(tenantId);
-
-        // Register FCM token and start global notification handling immediately upon login
-        final userId = (userData['Id'] ?? userDocs.first.id).toString();
-        if (userId.isNotEmpty) {
-          await NotificationService.instance.registerToken(
-            role: 'customer',
-            userId: userId,
+        await Future.wait([
+          prefs.setString('email', sessionEmail),
+          prefs.setString('tenantId', tenantId),
+          prefs.setBool('app_is_registered', true),
+          prefs.setString('user_role', 'customer'),
+          prefs.setString('last_role', 'customer'),
+          if (resolvedName.isNotEmpty)
+            prefs.setString('customerName', resolvedName),
+          if (userId.isNotEmpty) prefs.setString('customerId', userId),
+          if (resolvedPhone.isNotEmpty)
+            prefs.setString('customerPhone', resolvedPhone),
+          // Save persistent session via AuthStateService
+          AuthStateService.instance.saveCustomerSession(
             email: sessionEmail,
             tenantId: tenantId,
-            customerId: userId,
-          );
+          ),
+        ]);
+
+        // Sync branding & register FCM token in background so dashboard opens immediately
+        FirestoreService.instance.syncBranding(tenantId).catchError((_) {});
+
+        if (userId.isNotEmpty) {
+          NotificationService.instance
+              .registerToken(
+                role: 'customer',
+                userId: userId,
+                email: sessionEmail,
+                tenantId: tenantId,
+                customerId: userId,
+                phoneNumber: resolvedPhone,
+                displayName: resolvedName,
+              )
+              .catchError((_) {});
           NotificationService.instance.startCustomerNotificationListener(
             customerId: userId,
             tenantId: tenantId,

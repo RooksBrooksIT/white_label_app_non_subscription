@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -6,20 +7,71 @@ import 'package:subscription_rooks_app/services/notification_service.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
 
 class EngineerLoginBackend {
-  static Future<String?> checkLoginStatus() async {
+  static Future<Map<String, dynamic>> checkLoginStatusWithStatus() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     final isExplicitlyLoggedIn = prefs.getBool(AuthStateService.kIsLoggedIn) ?? false;
     final role = prefs.getString(AuthStateService.kUserRole);
     final name = prefs.getString(AuthStateService.kEngineerName) ?? prefs.getString('engineerName');
     if (name != null && name.isNotEmpty && (isExplicitlyLoggedIn ? role == 'engineer' : true)) {
       try {
-        await FirebaseAuth.instance.signInAnonymously();
+        if (FirebaseAuth.instance.currentUser == null) {
+          await FirebaseAuth.instance.signInAnonymously();
+        }
       } catch (e) {
         debugPrint('Anonymous Auth failed (checkLoginStatus): $e');
       }
-      return name;
+
+      final tenantId = (prefs.getString(AuthStateService.kTenantId) ?? '').trim();
+      final email = (prefs.getString(AuthStateService.kEngineerEmail) ??
+              prefs.getString('engineerEmail') ??
+              '')
+          .trim();
+      final engineerDocId = (prefs.getString('engineerUserId') ?? '').trim();
+
+      bool isActive = false;
+      if (tenantId.isNotEmpty && tenantId != 'global_user_directory') {
+        if (engineerDocId.isNotEmpty) {
+          try {
+            final docRef = FirestoreService.instance
+                .collection('EngineerLogin', tenantId: tenantId)
+                .doc(engineerDocId);
+            DocumentSnapshot<Map<String, dynamic>> snap;
+            try {
+              snap = await docRef.get(const GetOptions(source: Source.server));
+            } catch (_) {
+              snap = await docRef.get();
+            }
+            if (snap.exists) {
+              isActive = AuthStateService.isEngineerStatusActive(snap.data());
+            }
+          } catch (_) {}
+        }
+        if (!isActive) {
+          isActive = await AuthStateService.instance
+              .isEngineerAccountVerifiedActive(
+                tenantId: tenantId,
+                email: email,
+                username: name,
+              );
+        }
+      }
+
+      if (!isActive) {
+        await AuthStateService.instance.clearLocalSession();
+        try {
+          await FirebaseAuth.instance.signOut();
+        } catch (_) {}
+        return {'username': null, 'isDeactivated': true};
+      }
+
+      return {'username': name, 'isDeactivated': false};
     }
-    return null;
+    return {'username': null, 'isDeactivated': false};
+  }
+
+  static Future<String?> checkLoginStatus() async {
+    final res = await checkLoginStatusWithStatus();
+    return res['username'] as String?;
   }
 
   static Future<void> registerFcmToken(
@@ -114,6 +166,26 @@ class EngineerLoginBackend {
       }
 
       if (matchedDoc != null) {
+        // Fetch latest EngineerLogin doc from server to validate status
+        Map<String, dynamic> engineerDocData = matchedDoc.data();
+        try {
+          final freshSnap = await matchedDoc.reference.get(
+            const GetOptions(source: Source.server),
+          );
+          if (freshSnap.exists && freshSnap.data() != null) {
+            engineerDocData = freshSnap.data()!;
+          }
+        } catch (_) {}
+
+        if (!AuthStateService.isEngineerStatusActive(engineerDocData)) {
+          return {
+            'success': false,
+            'isDeactivated': true,
+            'message':
+                'Your account has been deactivated. Please contact your organization.',
+          };
+        }
+
         // 4. Check Organization Subscription
         final isSubscribed = await FirestoreService.instance.isTenantActive(
           tenantId: tenantId,
@@ -133,7 +205,6 @@ class EngineerLoginBackend {
           debugPrint('Anonymous Auth failed (login): $e');
         }
 
-        final engineerDocData = matchedDoc.data();
         final resolvedUsername =
             (engineerDocData['Username'] ?? cleanInput).toString().trim();
         final email =

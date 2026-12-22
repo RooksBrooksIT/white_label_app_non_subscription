@@ -65,14 +65,8 @@ class AdminDashboardBackend {
       int count = 0;
       for (var doc in snapshot.docs) {
         final data = doc.data();
-        print('Engineer Update Ticket ID: ${doc.id}');
         // Check if ticket is already completed/success
-        final isCompleted = _isTicketCompleted(data);
-
-        print('  isCompleted: $isCompleted');
-
-        if (isCompleted) {
-          print('  Ticket is completed/success, skipping');
+        if (_isTicketCompleted(data)) {
           continue;
         }
 
@@ -92,16 +86,10 @@ class AdminDashboardBackend {
         final hasLastUpdated = data['lastUpdated'] != null;
         final hasAmount = (data['amount'] as num? ?? 0) > 0;
 
-        final shouldCount =
-            !isInitialStatus || hasDescription || hasLastUpdated || hasAmount;
-        if (shouldCount) {
+        if (!isInitialStatus || hasDescription || hasLastUpdated || hasAmount) {
           count++;
-          print('  Ticket counted');
-        } else {
-          print('  Ticket not counted (initial status and no updates)');
         }
       }
-      print('Final Engineer Update Count: $count');
       return count;
     });
   }

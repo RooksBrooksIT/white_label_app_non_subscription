@@ -234,37 +234,42 @@ class NotificationService {
       _currentRegisteredToken != null && _currentRegisteredToken!.isNotEmpty;
 
   /// Builds a deterministic deduplication key shared across FCM and Firestore
-  /// listeners for the same notification event.
+  /// listeners for the same notification event, scoped by tenantId when present
+  /// so identical ticket/reminder IDs across organizations never suppress each other.
   static String buildNotificationDedupKey(
     Map<String, dynamic> data, {
     String? fallbackId,
   }) {
+    final tenantPrefix = (data['tenantId'] ?? '').toString().trim();
+    String scope(String raw) =>
+        tenantPrefix.isNotEmpty ? '$tenantPrefix:$raw' : raw;
+
     final eventId = (data['eventId'] ?? '').toString().trim();
-    if (eventId.isNotEmpty) return eventId;
+    if (eventId.isNotEmpty) return scope(eventId);
 
     final bookingId =
         (data['bookingId'] ?? data['ticketId'] ?? '').toString().trim();
     final type =
         (data['type'] ?? data['notificationType'] ?? '').toString().trim();
     if (type.toLowerCase() == 'new_ticket' && bookingId.isNotEmpty) {
-      return 'new_ticket_${bookingId.toLowerCase()}';
+      return scope('new_ticket_${bookingId.toLowerCase()}');
     }
 
     final remId = (data['reminderId'] ?? '').toString().trim();
     final schedId = (data['scheduleId'] ?? '').toString().trim();
     if (remId.isNotEmpty && schedId.isNotEmpty) {
-      return 'rem_${remId}_$schedId';
+      return scope('rem_${remId}_$schedId');
     }
 
     final notifId = (data['notificationId'] ?? '').toString().trim();
-    if (notifId.isNotEmpty) return notifId;
+    if (notifId.isNotEmpty) return scope(notifId);
 
     final fb = (fallbackId ?? '').trim();
-    if (fb.isNotEmpty) return fb;
+    if (fb.isNotEmpty) return scope(fb);
 
     final status = (data['status'] ?? '').toString().trim();
     final combined = '${bookingId}_${type}_$status';
-    return combined == '__' ? '' : combined;
+    return combined == '__' ? '' : scope(combined);
   }
 
   /// Computes a deterministic 31-bit Android notification ID from an event key
@@ -1080,10 +1085,47 @@ class NotificationService {
   }
 
   Future<void> _showLocalNotification(RemoteMessage message) async {
-    final notifType = message.data['type']?.toString().toLowerCase();
+    final notifType =
+        (message.data['type'] ?? message.data['notificationType'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
     final rawTitle = (message.notification?.title ?? message.data['title'] ?? '').toString().toLowerCase();
     if (notifType == 'test' || rawTitle.contains('test notification')) {
       LoggerUtil.d("Skipping test notification");
+      return;
+    }
+    final targetRole = resolveNotificationAudienceRole(message.data).toLowerCase();
+    final activeRole = (_currentRegisteredRole ?? '').trim().toLowerCase();
+    if (targetRole.isNotEmpty &&
+        activeRole.isNotEmpty &&
+        targetRole != activeRole) {
+      LoggerUtil.d(
+        "Skipping foreground push for targetRole=$targetRole on activeRole=$activeRole",
+      );
+      return;
+    }
+    if (notifType == 'new_ticket' &&
+        activeRole.isNotEmpty &&
+        activeRole != 'admin') {
+      LoggerUtil.d(
+        "Skipping admin-only new_ticket foreground push for role=$activeRole",
+      );
+      return;
+    }
+
+    // Strict tenant isolation: drop foreground FCM pushes belonging to another tenant.
+    final msgTenant = (message.data['tenantId'] ?? '').toString().trim();
+    final activeTenant = (_currentRegisteredTenant != null &&
+            _currentRegisteredTenant!.isNotEmpty)
+        ? _currentRegisteredTenant!.trim()
+        : ThemeService.instance.databaseName.trim();
+    if (msgTenant.isNotEmpty &&
+        activeTenant.isNotEmpty &&
+        msgTenant != activeTenant) {
+      LoggerUtil.w(
+        "Skipping cross-tenant foreground push: msgTenant=$msgTenant activeTenant=$activeTenant",
+      );
       return;
     }
 
@@ -1225,6 +1267,7 @@ class NotificationService {
     String? customerName,
     String? engineerName,
     String? tenantId,
+    String? notificationId,
     Map<String, dynamic>? additionalData,
   }) async {
     try {
@@ -1236,7 +1279,14 @@ class NotificationService {
               : (prefs.getString('tenantId') ??
                   prefs.getString('databaseName') ??
                   prefs.getString('admin_org_collection') ??
-                  'global_user_directory'));
+                  ''));
+
+      if (!_isValidTenant(effectiveTenant)) {
+        LoggerUtil.w(
+          "Skipping sendNotificationToFirestore: invalid or missing tenantId ('$effectiveTenant')",
+        );
+        return;
+      }
 
       final Map<String, dynamic> notificationData = {
         'audience': audience.trim().toLowerCase(),
@@ -1267,9 +1317,23 @@ class NotificationService {
         notificationData['eventId'] = 'new_ticket_${bookingId.trim()}';
       }
 
-      await FirestoreService.instance
-          .collection('notifications', tenantId: effectiveTenant)
-          .add(notificationData);
+      final notifications = FirestoreService.instance.collection(
+        'notifications',
+        tenantId: effectiveTenant,
+      );
+      if (notificationId != null && notificationId.trim().isNotEmpty) {
+        // Keep a retry from replacing the existing notification or resetting
+        // its read state.
+        final notificationRef = notifications.doc(notificationId.trim());
+        await FirebaseFirestore.instance.runTransaction((transaction) async {
+          final existing = await transaction.get(notificationRef);
+          if (!existing.exists) {
+            transaction.set(notificationRef, notificationData);
+          }
+        });
+      } else {
+        await notifications.add(notificationData);
+      }
       LoggerUtil.i(
         "Notification sent to Firestore for audience: $audience in tenant: $effectiveTenant",
       );
@@ -1283,18 +1347,23 @@ class NotificationService {
     String tenantId, {
     String? appId,
   }) async {
+    if (!_isValidTenant(tenantId)) return;
     try {
       final query = await FirestoreService.instance
           .collection('notifications', tenantId: tenantId, appId: appId)
-          .where('audience', isEqualTo: 'admin')
           .where('seen', isEqualTo: false)
           .get();
 
       final batch = FirebaseFirestore.instance.batch();
+      var hasUpdates = false;
       for (var doc in query.docs) {
+        if (!_isAdminNotificationDoc(doc.data(), tenantId)) continue;
         batch.update(doc.reference, {'seen': true});
+        hasUpdates = true;
       }
-      await batch.commit();
+      if (hasUpdates) {
+        await batch.commit();
+      }
     } catch (e) {
       LoggerUtil.e("Error marking all notifications as read: $e");
     }
@@ -1306,6 +1375,7 @@ class NotificationService {
     String notificationId, {
     String? appId,
   }) async {
+    if (!_isValidTenant(tenantId)) return;
     try {
       await FirestoreService.instance
           .collection('notifications', tenantId: tenantId, appId: appId)
@@ -1316,14 +1386,76 @@ class NotificationService {
     }
   }
 
-  /// Stream of admin notifications
+  static bool _isValidTenant(String? tenantId) {
+    final clean = (tenantId ?? '').trim();
+    return clean.isNotEmpty && clean != 'global_user_directory';
+  }
+
+  static bool _matchesTenantData(
+    Map<String, dynamic> data,
+    String expectedTenantId,
+  ) {
+    final docTenant = (data['tenantId'] ?? '').toString().trim();
+    return docTenant.isEmpty || docTenant == expectedTenantId.trim();
+  }
+
+  static DateTime? parseDateTime(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) {
+      return raw > 1000000000000
+          ? DateTime.fromMillisecondsSinceEpoch(raw)
+          : DateTime.fromMillisecondsSinceEpoch(raw * 1000);
+    }
+    if (raw is String) return DateTime.tryParse(raw.trim());
+    return null;
+  }
+
+  static Timestamp? _extractTimestamp(Map<String, dynamic> data) {
+    final dt = parseDateTime(
+      data['timestamp'] ??
+          data['createdAt'] ??
+          data['updatedAt'] ??
+          data['fcmProcessedAt'],
+    );
+    return dt != null ? Timestamp.fromDate(dt) : null;
+  }
+
+  static bool _isAdminNotificationDoc(
+    Map<String, dynamic> data,
+    String tenantId,
+  ) {
+    if (!_matchesTenantData(data, tenantId)) return false;
+    final type = (data['type'] ?? '').toString().trim().toLowerCase();
+    final title = (data['title'] ?? '').toString().trim().toLowerCase();
+    if (type == 'test' || title.contains('test notification')) return false;
+
+    final audience = (data['audience'] ?? '').toString().trim().toLowerCase();
+    if (audience == 'system_lock') return false;
+    if (audience == 'admin' ||
+        audience == 'owner' ||
+        audience == 'all' ||
+        audience == 'admin_only') {
+      return true;
+    }
+    if (audience.isNotEmpty) return false;
+
+    final role = (data['targetRole'] ?? data['role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    return role.isEmpty || role == 'admin' || role == 'owner' || role == 'all';
+  }
+
+  /// Stream of admin notifications (both read and unread, newest first)
   Stream<List<Map<String, dynamic>>> getAdminNotificationsStream(
     String tenantId, {
     String? appId,
   }) {
+    if (!_isValidTenant(tenantId)) return Stream.value(const []);
     return FirestoreService.instance
         .collection('notifications', tenantId: tenantId, appId: appId)
-        .where('audience', isEqualTo: 'admin')
         .snapshots()
         .map((snapshot) {
           final docs = snapshot.docs
@@ -1332,17 +1464,25 @@ class NotificationService {
                 data['id'] = doc.id;
                 return data;
               })
+              // The Notifications page is the admin's history view. Keep older
+              // records even when their audience/role fields use legacy values;
+              // read state must not affect whether a record is retained here.
               .where((data) {
-                final type = data['type']?.toString().toLowerCase();
-                final title = data['title']?.toString().toLowerCase() ?? '';
-                return type != 'test' && !title.contains('test notification');
+                if (!_matchesTenantData(data, tenantId)) return false;
+                final type = (data['type'] ?? '').toString().trim().toLowerCase();
+                final title = (data['title'] ?? '').toString().trim().toLowerCase();
+                final audience =
+                    (data['audience'] ?? '').toString().trim().toLowerCase();
+                return type != 'test' &&
+                    !title.contains('test notification') &&
+                    audience != 'system_lock';
               })
               .toList();
 
-          // Sort in memory to avoid requiring a composite index
+          // Sort in memory (newest first) supporting both timestamp and createdAt
           docs.sort((a, b) {
-            final tsA = a['timestamp'] as Timestamp?;
-            final tsB = b['timestamp'] as Timestamp?;
+            final tsA = _extractTimestamp(a);
+            final tsB = _extractTimestamp(b);
             if (tsA == null && tsB == null) return 0;
             if (tsA == null) return 1;
             if (tsB == null) return -1;
@@ -1357,19 +1497,15 @@ class NotificationService {
     String tenantId, {
     String? appId,
   }) {
+    if (!_isValidTenant(tenantId)) return Stream.value(0);
     return FirestoreService.instance
         .collection('notifications', tenantId: tenantId, appId: appId)
-        .where('audience', isEqualTo: 'admin')
         .where('seen', isEqualTo: false)
         .snapshots()
         .map((snapshot) {
-          final validDocs = snapshot.docs.where((doc) {
-            final data = doc.data();
-            final type = data['type']?.toString().toLowerCase();
-            final title = data['title']?.toString().toLowerCase() ?? '';
-            return type != 'test' && !title.contains('test notification');
-          });
-          return validDocs.length;
+          return snapshot.docs
+              .where((doc) => _isAdminNotificationDoc(doc.data(), tenantId))
+              .length;
         });
   }
 
@@ -1378,6 +1514,7 @@ class NotificationService {
     String tenantId, {
     String? appId,
   }) {
+    if (!_isValidTenant(tenantId)) return Stream.value(const []);
     return FirestoreService.instance
         .collection('notifications', tenantId: tenantId, appId: appId)
         .where('audience', isEqualTo: 'admin')
@@ -1390,7 +1527,9 @@ class NotificationService {
                 data['id'] = doc.id;
                 return data;
               })
-              .where((data) => data['type'] == 'new_ticket')
+              .where((data) =>
+                  _matchesTenantData(data, tenantId) &&
+                  data['type'] == 'new_ticket')
               .toList();
 
           docs.sort((a, b) {
@@ -1412,6 +1551,7 @@ class NotificationService {
     String? uid,
     String? appId,
   }) {
+    if (!_isValidTenant(tenantId)) return Stream.value(const []);
     final cId = customerId.trim().toLowerCase();
     final uId = (uid ?? FirebaseAuth.instance.currentUser?.uid ?? '')
         .trim()
@@ -1425,6 +1565,7 @@ class NotificationService {
           final docs = snapshot.docs
               .where((doc) {
                 final d = doc.data();
+                if (!_matchesTenantData(d, tenantId)) return false;
                 final type = d['type']?.toString().toLowerCase();
                 final title = d['title']?.toString().toLowerCase() ?? '';
                 if (type == 'test' || title.contains('test notification')) {
@@ -1481,6 +1622,7 @@ class NotificationService {
     String? uid,
     String? appId,
   }) async {
+    if (!_isValidTenant(tenantId)) return;
     try {
       final cId = customerId.trim().toLowerCase();
       final uId = (uid ?? FirebaseAuth.instance.currentUser?.uid ?? '')
@@ -1533,6 +1675,9 @@ class NotificationService {
         .toString()
         .trim()
         .toLowerCase();
+    if (type == 'new_ticket') {
+      return false;
+    }
     final isReminder =
         type == 'product_renewal_reminder' ||
         (d['reminderId'] ?? '').toString().trim().isNotEmpty;
@@ -1560,6 +1705,7 @@ class NotificationService {
     String? engineerId,
     String? appId,
   }) {
+    if (!_isValidTenant(tenantId)) return Stream.value(const []);
     final engName = engineerName.trim().toLowerCase();
     final engId = (engineerId ?? '').trim().toLowerCase();
 
@@ -1571,6 +1717,7 @@ class NotificationService {
           final rawDocs = snapshot.docs
               .where((doc) {
                 final d = doc.data();
+                if (!_matchesTenantData(d, tenantId)) return false;
                 final type = d['type']?.toString().toLowerCase();
                 final title = d['title']?.toString().toLowerCase() ?? '';
                 if (type == 'test' || title.contains('test notification')) {
@@ -1638,6 +1785,7 @@ class NotificationService {
     String? engineerId,
     String? appId,
   }) async {
+    if (!_isValidTenant(tenantId)) return;
     try {
       final engName = engineerName.trim().toLowerCase();
       final engId = (engineerId ?? '').trim().toLowerCase();
@@ -1701,7 +1849,14 @@ class NotificationService {
               : (prefs.getString('tenantId') ??
                   prefs.getString('databaseName') ??
                   prefs.getString('admin_org_collection') ??
-                  'global_user_directory'));
+                  ''));
+
+      if (!_isValidTenant(effectiveTenant)) {
+        LoggerUtil.w(
+          "Skipping token registration: invalid or missing tenantId ('$effectiveTenant')",
+        );
+        return;
+      }
 
       final cleanRole = role.toLowerCase().trim();
       LoggerUtil.i(
@@ -1759,7 +1914,46 @@ class NotificationService {
         targetDocIds.add(currentUid);
       }
 
-      // 1. Register in primary tenant
+      final prevTenant = (prefs.getString('fcm_registered_tenant') ?? '').trim();
+      final prevRole = (prefs.getString('fcm_registered_role') ?? '').trim();
+      final prevUserId = (prefs.getString('fcm_registered_user_id') ?? '').trim();
+
+      // 0. Remove this device token from any previous tenant (e.g. org switch /
+      // incomplete offline logout) and any other roles so switching accounts or
+      // organizations never leaks pushes across tenants or roles.
+      if (_isValidTenant(prevTenant) && prevTenant != effectiveTenant) {
+        LoggerUtil.i(
+          "Cleaning up previous tenant FCM token from $prevTenant before registering under $effectiveTenant",
+        );
+        for (final r in const ['admin', 'engineer', 'customer']) {
+          await _removeTokenFromRole(
+            tenant: prevTenant,
+            role: r,
+            token: token,
+            fallbackDocId: r == prevRole && prevUserId.isNotEmpty ? prevUserId : null,
+          );
+        }
+      }
+
+      final tenantsToClean = <String>{
+        effectiveTenant,
+        if (effectiveTenant != 'global_user_directory') 'global_user_directory',
+      };
+      for (final otherRole in const ['admin', 'engineer', 'customer']) {
+        if (otherRole == cleanRole) continue;
+        for (final t in tenantsToClean) {
+          await _removeTokenFromRole(tenant: t, role: otherRole, token: token);
+        }
+      }
+
+      // 1. Register strictly in primary tenant (never dual-register into shared global_user_directory).
+      // Also purge any legacy shared global_user_directory token for this role to stop cross-tenant leaks.
+      await _removeTokenFromRole(
+        tenant: 'global_user_directory',
+        role: cleanRole,
+        token: token,
+      );
+
       for (final docId in targetDocIds) {
         final ref = FirestoreService.instance
             .collection('notifications_tokens', tenantId: effectiveTenant)
@@ -1779,22 +1973,10 @@ class NotificationService {
             });
       }
 
-      // 2. Dual-register in global_user_directory if different from primary tenant
-      if (effectiveTenant != 'global_user_directory') {
-        for (final docId in targetDocIds) {
-          final globalRef = FirestoreService.instance
-              .collection(
-                'notifications_tokens',
-                tenantId: 'global_user_directory',
-              )
-              .doc(cleanRole)
-              .collection('tokens')
-              .doc(docId);
-          await globalRef
-              .set(tokenPayload, SetOptions(merge: true))
-              .catchError((_) => null);
-        }
-      }
+      // Persist registered FCM context so logout or next-login cleanup works even across app restarts
+      await prefs.setString('fcm_registered_role', cleanRole);
+      await prefs.setString('fcm_registered_user_id', effectiveUserId);
+      await prefs.setString('fcm_registered_tenant', effectiveTenant);
 
       // Setup token refresh listener
       _tokenRefreshSubscription?.cancel();
@@ -1806,6 +1988,7 @@ class NotificationService {
         final refreshUpdate = {
           'token': newToken,
           'tokens': FieldValue.arrayUnion([newToken]),
+          'tenantId': effectiveTenant,
           'lastUpdated': FieldValue.serverTimestamp(),
         };
 
@@ -1817,19 +2000,6 @@ class NotificationService {
               .doc(docId)
               .set(refreshUpdate, SetOptions(merge: true))
               .catchError((_) => null);
-
-          if (effectiveTenant != 'global_user_directory') {
-            FirestoreService.instance
-                .collection(
-                  'notifications_tokens',
-                  tenantId: 'global_user_directory',
-                )
-                .doc(cleanRole)
-                .collection('tokens')
-                .doc(docId)
-                .set(refreshUpdate, SetOptions(merge: true))
-                .catchError((_) => null);
-          }
         }
       });
 
@@ -1857,9 +2027,14 @@ class NotificationService {
 
     final effectiveTenant = (tenantId != null && tenantId.isNotEmpty)
         ? tenantId
-        : (ThemeService.instance.databaseName.isNotEmpty
-              ? ThemeService.instance.databaseName
-              : 'global_user_directory');
+        : ThemeService.instance.databaseName;
+
+    if (!_isValidTenant(effectiveTenant)) {
+      LoggerUtil.w(
+        "Skipping global customer notification listener: invalid tenantId ('$effectiveTenant')",
+      );
+      return;
+    }
 
     final cId = customerId.trim().toLowerCase();
     final uId = (FirebaseAuth.instance.currentUser?.uid ?? '')
@@ -1882,6 +2057,11 @@ class NotificationService {
                 final docId = change.doc.id;
                 final data = change.doc.data();
                 if (data == null) continue;
+                if (!_matchesTenantData(data, effectiveTenant)) continue;
+                if (data['fcmProcessed'] == true && hasRegisteredToken) {
+                  _locallyHandledNotificationIds.add(docId);
+                  continue;
+                }
 
                 final docCustId =
                     (data['customerId'] ?? data['userId'] ?? data['id'] ?? '')
@@ -1898,10 +2078,11 @@ class NotificationService {
                 if (_locallyHandledNotificationIds.contains(docId)) continue;
                 _locallyHandledNotificationIds.add(docId);
 
-                final notifKey = data['eventId'] ??
-                    docId ??
-                    "${data['bookingId']}_${data['type']}_${data['status']}";
-                if (_isDuplicateNotification(notifKey?.toString())) {
+                final notifKey = buildNotificationDedupKey(
+                  data,
+                  fallbackId: docId,
+                );
+                if (notifKey.isNotEmpty && _isDuplicateNotification(notifKey)) {
                   LoggerUtil.d(
                     "Skipping duplicate local customer notification: $notifKey",
                   );
@@ -1939,6 +2120,54 @@ class NotificationService {
     _customerNotificationsSubscription?.cancel();
     _customerNotificationsSubscription = null;
     _locallyHandledNotificationIds.clear();
+    _recentNotificationTimestamps.clear();
+    _recentDialogTimestamps.clear();
+  }
+
+  Future<void> _removeTokenFromRole({
+    required String tenant,
+    required String role,
+    required String token,
+    String? fallbackDocId,
+  }) async {
+    if (tenant.isEmpty || role.isEmpty || token.isEmpty) return;
+    try {
+      final colRef = FirestoreService.instance
+          .collection('notifications_tokens', tenantId: tenant)
+          .doc(role)
+          .collection('tokens');
+
+      final matchedRefs = <String, DocumentReference<Map<String, dynamic>>>{};
+
+      final queryResults = await Future.wait([
+        colRef.where('tokens', arrayContains: token).get(),
+        colRef.where('token', isEqualTo: token).get(),
+      ]);
+      for (final snap in queryResults) {
+        for (final doc in snap.docs) {
+          matchedRefs[doc.reference.path] = doc.reference;
+        }
+      }
+
+      if (fallbackDocId != null && fallbackDocId.isNotEmpty) {
+        final fbRef = colRef.doc(fallbackDocId);
+        matchedRefs[fbRef.path] = fbRef;
+      }
+
+      await Future.wait(
+        matchedRefs.values.map(
+          (ref) => ref
+              .set({
+                'token': FieldValue.delete(),
+                'tokens': FieldValue.arrayRemove([token]),
+                'lastUnregistered': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true))
+              .catchError((_) => null),
+        ),
+      );
+    } catch (e) {
+      LoggerUtil.w("Error removing token from $tenant/$role: $e");
+    }
   }
 
   /// Removes current device token association when a user logs out
@@ -1949,35 +2178,41 @@ class NotificationService {
       _tokenRefreshSubscription = null;
       stopCustomerNotificationListener();
 
-      final role = _currentRegisteredRole;
-      final userId = _currentRegisteredUserId;
-      final token = _currentRegisteredToken ?? await _fcm.getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final role = _currentRegisteredRole ?? prefs.getString('fcm_registered_role');
+      final userId =
+          _currentRegisteredUserId ?? prefs.getString('fcm_registered_user_id');
+      final token = _currentRegisteredToken ??
+          await _fcm
+              .getToken()
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
       final tenant =
           _currentRegisteredTenant ??
+          prefs.getString('fcm_registered_tenant') ??
           (ThemeService.instance.databaseName.isNotEmpty
               ? ThemeService.instance.databaseName
-              : 'global_user_directory');
+              : '');
 
-      if (role != null && userId != null && token != null) {
-        LoggerUtil.i(
-          "Unregistering FCM token for $role ($userId) in tenant $tenant",
-        );
-        final tokenDocRef = FirestoreService.instance
-            .collection('notifications_tokens', tenantId: tenant)
-            .doc(role)
-            .collection('tokens')
-            .doc(userId);
-
-        await tokenDocRef
-            .set({
-              'tokens': FieldValue.arrayRemove([token]),
-              'lastUnregistered': FieldValue.serverTimestamp(),
-            }, SetOptions(merge: true))
-            .catchError((e) {
-              LoggerUtil.w("Error removing token during unregistration: $e");
-              return null;
-            });
-      }
+      await Future.wait([
+        if (role != null && role.isNotEmpty && token != null) ...[
+          if (_isValidTenant(tenant))
+            _removeTokenFromRole(
+              tenant: tenant,
+              role: role,
+              token: token,
+              fallbackDocId: userId,
+            ),
+          _removeTokenFromRole(
+            tenant: 'global_user_directory',
+            role: role,
+            token: token,
+            fallbackDocId: userId,
+          ),
+        ],
+        prefs.remove('fcm_registered_role'),
+        prefs.remove('fcm_registered_user_id'),
+        prefs.remove('fcm_registered_tenant'),
+      ]);
 
       _currentRegisteredRole = null;
       _currentRegisteredUserId = null;

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart';
 import 'package:subscription_rooks_app/frontend/screens/reminders/reminder_dashboard_screen.dart';
@@ -9,13 +8,46 @@ import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:intl/intl.dart';
 import 'package:subscription_rooks_app/models/notification_model.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-class AdminNotificationsPage extends StatelessWidget {
+class AdminNotificationsPage extends StatefulWidget {
   const AdminNotificationsPage({super.key});
 
   @override
+  State<AdminNotificationsPage> createState() => _AdminNotificationsPageState();
+}
+
+class _AdminNotificationsPageState extends State<AdminNotificationsPage> {
+  String _tenantId = '';
+  Stream<List<Map<String, dynamic>>>? _notificationsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _initTenantStream();
+  }
+
+  Future<void> _initTenantStream() async {
+    String resolved = ThemeService.instance.databaseName.trim();
+    if (resolved.isEmpty || resolved == 'global_user_directory') {
+      final prefs = await SharedPreferences.getInstance();
+      resolved = (prefs.getString('tenantId') ??
+              prefs.getString('admin_org_collection') ??
+              prefs.getString('databaseName') ??
+              '')
+          .trim();
+    }
+    if (!mounted) return;
+    setState(() {
+      _tenantId = resolved;
+      _notificationsStream = NotificationService.instance
+          .getAdminNotificationsStream(resolved);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final tenantId = ThemeService.instance.databaseName;
+    final tenantId = _tenantId;
     final primaryColor = ThemeService.instance.primaryColor;
 
     return Scaffold(
@@ -63,11 +95,11 @@ class AdminNotificationsPage extends StatelessWidget {
       ),
       body: ResponsiveWrapper(
         maxWidth: kMaxContentWidth,
-        child: StreamBuilder<List<Map<String, dynamic>>>(
-          stream: NotificationService.instance.getAdminNotificationsStream(
-            tenantId,
-          ),
-          builder: (context, snapshot) {
+        child: _notificationsStream == null
+            ? const Center(child: CircularProgressIndicator())
+            : StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _notificationsStream,
+                builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(child: CircularProgressIndicator());
             }
@@ -85,13 +117,19 @@ class AdminNotificationsPage extends StatelessWidget {
             final notifications = rawNotifications
                 .map(
                   (data) => NotificationModel(
-                    id: data['id'],
-                    title: data['title'] ?? 'No Title',
-                    body: data['body'] ?? 'No Content',
+                    id: (data['id'] ?? '').toString(),
+                    title: (data['title'] ?? 'No Title').toString(),
+                    body: (data['body'] ?? data['message'] ?? 'No Content')
+                        .toString(),
                     timestamp:
-                        (data['timestamp'] as Timestamp?)?.toDate() ??
+                        NotificationService.parseDateTime(
+                          data['timestamp'] ??
+                              data['createdAt'] ??
+                              data['updatedAt'] ??
+                              data['fcmProcessedAt'],
+                        ) ??
                         DateTime.now(),
-                    seen: data['seen'] ?? false,
+                    seen: data['seen'] == true,
                     type: data['type'],
                     bookingId: (data['bookingId'] ??
                             data['ticketId'] ??

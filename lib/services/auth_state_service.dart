@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -9,6 +11,7 @@ import 'package:subscription_rooks_app/frontend/screens/admin_dashboard.dart';
 import 'package:subscription_rooks_app/frontend/screens/engineer_dashboard_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/amc_main_page.dart';
 import 'package:subscription_rooks_app/frontend/screens/role_selection_screen.dart';
+import 'package:subscription_rooks_app/frontend/screens/unified_login_screen.dart';
 import 'package:subscription_rooks_app/services/subscription_expiry_service.dart';
 import 'package:subscription_rooks_app/services/payment_recovery_service.dart';
 import 'package:subscription_rooks_app/subscription/payment_recovery_screen.dart';
@@ -42,22 +45,23 @@ class AuthStateService extends ChangeNotifier {
     String? appName,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(kIsLoggedIn, true);
-    await prefs.setString(kUserRole, 'admin');
-    await prefs.setString('last_role', 'admin');
-    await prefs.setBool(kAdminIsLoggedIn, true);
-    await prefs.setString(kAdminEmail, email);
-    await prefs.setBool(_kIsRegistered, true);
-    await prefs.setBool(_kBrandingCompleted, true);
-    if (tenantId.isNotEmpty) {
-      await prefs.setString(kAdminOrgCollection, tenantId);
-      await prefs.setString(kTenantId, tenantId);
-      await prefs.setString(kDatabaseName, tenantId);
-      await prefs.setBool('${_kBrandingCompleted}_$tenantId', true);
-    }
-    if (appName != null && appName.isNotEmpty) {
-      await prefs.setString(kAppName, appName);
-    }
+    await Future.wait([
+      prefs.setBool(kIsLoggedIn, true),
+      prefs.setString(kUserRole, 'admin'),
+      prefs.setString('last_role', 'admin'),
+      prefs.setBool(kAdminIsLoggedIn, true),
+      prefs.setString(kAdminEmail, email),
+      prefs.setBool(_kIsRegistered, true),
+      prefs.setBool(_kBrandingCompleted, true),
+      if (tenantId.isNotEmpty) ...[
+        prefs.setString(kAdminOrgCollection, tenantId),
+        prefs.setString(kTenantId, tenantId),
+        prefs.setString(kDatabaseName, tenantId),
+        prefs.setBool('${_kBrandingCompleted}_$tenantId', true),
+      ],
+      if (appName != null && appName.isNotEmpty)
+        prefs.setString(kAppName, appName),
+    ]);
     _isRegistered = true;
     notifyListeners();
   }
@@ -69,18 +73,19 @@ class AuthStateService extends ChangeNotifier {
     String? email,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(kIsLoggedIn, true);
-    await prefs.setString(kUserRole, 'engineer');
-    await prefs.setString('last_role', 'engineer');
-    await prefs.setString(kEngineerName, username);
-    if (email != null && email.isNotEmpty) {
-      await prefs.setString(kEngineerEmail, email);
-    }
-    if (tenantId.isNotEmpty) {
-      await prefs.setString(kTenantId, tenantId);
-      await prefs.setString(kDatabaseName, tenantId);
-    }
-    await prefs.setBool(_kIsRegistered, true);
+    await Future.wait([
+      prefs.setBool(kIsLoggedIn, true),
+      prefs.setString(kUserRole, 'engineer'),
+      prefs.setString('last_role', 'engineer'),
+      prefs.setString(kEngineerName, username),
+      if (email != null && email.isNotEmpty)
+        prefs.setString(kEngineerEmail, email),
+      if (tenantId.isNotEmpty) ...[
+        prefs.setString(kTenantId, tenantId),
+        prefs.setString(kDatabaseName, tenantId),
+      ],
+      prefs.setBool(_kIsRegistered, true),
+    ]);
     _isRegistered = true;
     notifyListeners();
   }
@@ -91,15 +96,17 @@ class AuthStateService extends ChangeNotifier {
     required String tenantId,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(kIsLoggedIn, true);
-    await prefs.setString(kUserRole, 'customer');
-    await prefs.setString('last_role', 'customer');
-    await prefs.setString(kCustomerEmail, email);
-    if (tenantId.isNotEmpty) {
-      await prefs.setString(kTenantId, tenantId);
-      await prefs.setString(kDatabaseName, tenantId);
-    }
-    await prefs.setBool(_kIsRegistered, true);
+    await Future.wait([
+      prefs.setBool(kIsLoggedIn, true),
+      prefs.setString(kUserRole, 'customer'),
+      prefs.setString('last_role', 'customer'),
+      prefs.setString(kCustomerEmail, email),
+      if (tenantId.isNotEmpty) ...[
+        prefs.setString(kTenantId, tenantId),
+        prefs.setString(kDatabaseName, tenantId),
+      ],
+      prefs.setBool(_kIsRegistered, true),
+    ]);
     _isRegistered = true;
     notifyListeners();
   }
@@ -559,6 +566,476 @@ class AuthStateService extends ChangeNotifier {
     }
   }
 
+  StreamSubscription<dynamic>? _engineerStatusSubscription;
+  bool _isEngineerDeactivatedModalOpen = false;
+  BuildContext? _engineerDeactivatedModalContext;
+
+  StreamSubscription<dynamic>? _customerStatusSubscription;
+  bool _isCustomerDeactivatedModalOpen = false;
+  BuildContext? _customerDeactivatedModalContext;
+
+  /// Strict status validation for Customer accounts:
+  /// requires `status == "Active"` (case-insensitive) and `isActive != false`.
+  /// Missing, invalid, or "Deactivated" status returns false.
+  static bool isCustomerStatusActive(Map<String, dynamic>? data) {
+    if (data == null) return false;
+    final status = (data['status'] ?? '').toString().trim().toLowerCase();
+    if (status != 'active') return false;
+    if (data['isActive'] == false) return false;
+    return true;
+  }
+
+  /// Fetches the latest `AMC_user` record from Firestore (preferring server)
+  /// and verifies its `status` field.
+  Future<bool> isCustomerAccountVerifiedActive({
+    required String tenantId,
+    String email = '',
+    String customerId = '',
+  }) async {
+    final cleanTenant = tenantId.trim();
+    if (cleanTenant.isEmpty || cleanTenant == 'global_user_directory') {
+      return false;
+    }
+    final cleanEmail = email.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+    final cleanCustId = customerId.trim();
+
+    Future<QuerySnapshot<Map<String, dynamic>>> runQuery(
+      Query<Map<String, dynamic>> query,
+    ) async {
+      try {
+        return await query.get(const GetOptions(source: Source.server));
+      } catch (_) {
+        return await query.get();
+      }
+    }
+
+    try {
+      final col = FirestoreService.instance.collection(
+        'AMC_user',
+        tenantId: cleanTenant,
+      );
+
+      if (cleanCustId.isNotEmpty) {
+        DocumentSnapshot<Map<String, dynamic>> docSnap;
+        try {
+          docSnap = await col
+              .doc(cleanCustId)
+              .get(const GetOptions(source: Source.server));
+        } catch (_) {
+          docSnap = await col.doc(cleanCustId).get();
+        }
+        if (docSnap.exists) {
+          return isCustomerStatusActive(docSnap.data());
+        }
+      }
+
+      if (cleanEmail.isNotEmpty) {
+        final byEmail = await runQuery(
+          col.where('email', isEqualTo: cleanEmail).limit(1),
+        );
+        if (byEmail.docs.isNotEmpty) {
+          return isCustomerStatusActive(byEmail.docs.first.data());
+        }
+      }
+
+      if (cleanCustId.isNotEmpty) {
+        final byId = await runQuery(
+          col.where('Id', isEqualTo: cleanCustId).limit(1),
+        );
+        if (byId.docs.isNotEmpty) {
+          return isCustomerStatusActive(byId.docs.first.data());
+        }
+      }
+
+      return false;
+    } catch (e) {
+      debugPrint('isCustomerAccountVerifiedActive error: $e');
+      return false;
+    }
+  }
+
+  /// Starts a real-time Firestore listener on the active customer's `AMC_user`
+  /// record. If `status` changes to `"Deactivated"` (or becomes invalid),
+  /// immediately displays a persistent, non-dismissible modal across the Customer module.
+  void startCustomerStatusMonitor({
+    required String tenantId,
+    String customerId = '',
+    String email = '',
+  }) {
+    final cleanTenant = tenantId.trim();
+    if (cleanTenant.isEmpty || cleanTenant == 'global_user_directory') return;
+
+    _customerStatusSubscription?.cancel();
+    _customerStatusSubscription = null;
+
+    final col = FirestoreService.instance.collection(
+      'AMC_user',
+      tenantId: cleanTenant,
+    );
+
+    void handleCustomerData(Map<String, dynamic>? data) {
+      if (data == null) return;
+      if (!isCustomerStatusActive(data)) {
+        _showPersistentCustomerDeactivatedModal();
+      } else {
+        _dismissPersistentCustomerDeactivatedModal();
+      }
+    }
+
+    final cleanCustId = customerId.trim();
+    final cleanEmail = email.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+
+    if (cleanCustId.isNotEmpty) {
+      _customerStatusSubscription = col.doc(cleanCustId).snapshots().listen((
+        snap,
+      ) {
+        if (snap.exists) {
+          handleCustomerData(snap.data());
+        } else if (cleanEmail.isNotEmpty) {
+          col.where('email', isEqualTo: cleanEmail).limit(1).snapshots().listen(
+            (qSnap) {
+              if (qSnap.docs.isNotEmpty) {
+                handleCustomerData(qSnap.docs.first.data());
+              }
+            },
+          );
+        }
+      });
+    } else if (cleanEmail.isNotEmpty) {
+      _customerStatusSubscription = col
+          .where('email', isEqualTo: cleanEmail)
+          .limit(1)
+          .snapshots()
+          .listen((snap) {
+            if (snap.docs.isNotEmpty) {
+              handleCustomerData(snap.docs.first.data());
+            }
+          });
+    }
+  }
+
+  /// Stops the real-time Customer status monitor (e.g. on logout).
+  void stopCustomerStatusMonitor() {
+    _customerStatusSubscription?.cancel();
+    _customerStatusSubscription = null;
+    _dismissPersistentCustomerDeactivatedModal();
+  }
+
+  void _showPersistentCustomerDeactivatedModal() {
+    if (_isCustomerDeactivatedModalOpen) return;
+    final ctx = SubscriptionExpiryService.instance.navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showPersistentCustomerDeactivatedModal();
+      });
+      return;
+    }
+
+    _isCustomerDeactivatedModalOpen = true;
+    showDialog<void>(
+      context: ctx,
+      barrierDismissible: false,
+      useRootNavigator: true,
+      builder: (dialogCtx) {
+        _customerDeactivatedModalContext = dialogCtx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.block_rounded,
+                    color: Color(0xFFDC2626),
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Account Deactivated',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            content: const Text(
+              'Your account has been deactivated. Please contact your organization.',
+              style: TextStyle(fontSize: 14, color: Color(0xFF334155)),
+            ),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      _isCustomerDeactivatedModalOpen = false;
+      _customerDeactivatedModalContext = null;
+    });
+  }
+
+  void _dismissPersistentCustomerDeactivatedModal() {
+    if (!_isCustomerDeactivatedModalOpen) return;
+    final dialogCtx = _customerDeactivatedModalContext;
+    _isCustomerDeactivatedModalOpen = false;
+    _customerDeactivatedModalContext = null;
+    if (dialogCtx != null && dialogCtx.mounted) {
+      Navigator.of(dialogCtx, rootNavigator: true).pop();
+    }
+  }
+
+  /// Starts a real-time Firestore listener on the active engineer's `EngineerLogin`
+  /// record. If `status` changes to `"Deactivated"` (or becomes invalid),
+  /// immediately displays a persistent, non-dismissible modal across the Engineer module.
+  void startEngineerStatusMonitor({
+    required String tenantId,
+    String username = '',
+    String email = '',
+    String engineerDocId = '',
+  }) {
+    final cleanTenant = tenantId.trim();
+    if (cleanTenant.isEmpty || cleanTenant == 'global_user_directory') return;
+
+    _engineerStatusSubscription?.cancel();
+    _engineerStatusSubscription = null;
+
+    final col = FirestoreService.instance.collection(
+      'EngineerLogin',
+      tenantId: cleanTenant,
+    );
+
+    void handleEngineerData(Map<String, dynamic>? data) {
+      if (data == null) return;
+      final isActive = isEngineerStatusActive(data);
+      if (!isActive) {
+        _showPersistentEngineerDeactivatedModal();
+      } else {
+        _dismissPersistentEngineerDeactivatedModal();
+      }
+    }
+
+    final cleanDocId = engineerDocId.trim();
+    final cleanUsername = username.trim();
+    final cleanEmail = email.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+
+    if (cleanDocId.isNotEmpty) {
+      _engineerStatusSubscription = col.doc(cleanDocId).snapshots().listen((
+        snap,
+      ) {
+        if (snap.exists) {
+          handleEngineerData(snap.data());
+        }
+      });
+    } else if (cleanUsername.isNotEmpty) {
+      _engineerStatusSubscription = col
+          .where('Username', isEqualTo: cleanUsername)
+          .limit(1)
+          .snapshots()
+          .listen((snap) {
+            if (snap.docs.isNotEmpty) {
+              handleEngineerData(snap.docs.first.data());
+            }
+          });
+    } else if (cleanEmail.isNotEmpty) {
+      _engineerStatusSubscription = col
+          .where('Email', isEqualTo: cleanEmail)
+          .limit(1)
+          .snapshots()
+          .listen((snap) {
+            if (snap.docs.isNotEmpty) {
+              handleEngineerData(snap.docs.first.data());
+            }
+          });
+    }
+  }
+
+  /// Stops the real-time Engineer status monitor (e.g. on logout).
+  void stopEngineerStatusMonitor() {
+    _engineerStatusSubscription?.cancel();
+    _engineerStatusSubscription = null;
+    _dismissPersistentEngineerDeactivatedModal();
+  }
+
+  void _showPersistentEngineerDeactivatedModal() {
+    if (_isEngineerDeactivatedModalOpen) return;
+    final ctx = SubscriptionExpiryService.instance.navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showPersistentEngineerDeactivatedModal();
+      });
+      return;
+    }
+
+    _isEngineerDeactivatedModalOpen = true;
+    showDialog<void>(
+      context: ctx,
+      barrierDismissible: false,
+      useRootNavigator: true,
+      builder: (dialogCtx) {
+        _engineerDeactivatedModalContext = dialogCtx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEE2E2),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.block_rounded,
+                    color: Color(0xFFDC2626),
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Account Deactivated',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            content: const Text(
+              'Your account has been deactivated. Please contact your organization.',
+              style: TextStyle(fontSize: 14, color: Color(0xFF334155)),
+            ),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      _isEngineerDeactivatedModalOpen = false;
+      _engineerDeactivatedModalContext = null;
+    });
+  }
+
+  void _dismissPersistentEngineerDeactivatedModal() {
+    if (!_isEngineerDeactivatedModalOpen) return;
+    final dialogCtx = _engineerDeactivatedModalContext;
+    _isEngineerDeactivatedModalOpen = false;
+    _engineerDeactivatedModalContext = null;
+    if (dialogCtx != null && dialogCtx.mounted) {
+      Navigator.of(dialogCtx, rootNavigator: true).pop();
+    }
+  }
+
+  /// Strict status validation for Engineer accounts:
+  /// requires `status == "Active"` (case-insensitive) and `isActive != false`.
+  /// Missing, invalid, or "Deactivated" status returns false.
+  static bool isEngineerStatusActive(Map<String, dynamic>? data) {
+    if (data == null) return false;
+    final status = (data['status'] ?? '').toString().trim().toLowerCase();
+    if (status != 'active') return false;
+    if (data['isActive'] == false) return false;
+    return true;
+  }
+
+  /// Fetches the latest EngineerLogin record from Firestore (preferring server)
+  /// and verifies its `status` field.
+  Future<bool> isEngineerAccountVerifiedActive({
+    required String tenantId,
+    String email = '',
+    String username = '',
+  }) async {
+    final cleanTenant = tenantId.trim();
+    if (cleanTenant.isEmpty || cleanTenant == 'global_user_directory') {
+      return false;
+    }
+    final cleanEmail = email.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+    final cleanUsername = username.trim();
+
+    Future<QuerySnapshot<Map<String, dynamic>>> runQuery(
+      Query<Map<String, dynamic>> query,
+    ) async {
+      try {
+        return await query.get(const GetOptions(source: Source.server));
+      } catch (_) {
+        return await query.get();
+      }
+    }
+
+    try {
+      final col = FirestoreService.instance.collection(
+        'EngineerLogin',
+        tenantId: cleanTenant,
+      );
+
+      if (cleanEmail.isNotEmpty) {
+        final byEmail = await runQuery(
+          col.where('Email', isEqualTo: cleanEmail).limit(1),
+        );
+        if (byEmail.docs.isNotEmpty) {
+          return isEngineerStatusActive(byEmail.docs.first.data());
+        }
+      }
+
+      if (cleanUsername.isNotEmpty) {
+        final byUsername = await runQuery(
+          col.where('Username', isEqualTo: cleanUsername).limit(1),
+        );
+        if (byUsername.docs.isNotEmpty) {
+          return isEngineerStatusActive(byUsername.docs.first.data());
+        }
+      }
+
+      return false;
+    } catch (e) {
+      debugPrint('isEngineerAccountVerifiedActive error: $e');
+      return false;
+    }
+  }
+
+  /// Returns true unless the account document explicitly marks it deactivated.
+  static bool isAccountActiveFromData(Map<String, dynamic>? data) {
+    if (data == null) return true;
+    if (data['isActive'] == false) return false;
+    final status = (data['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'deactivated' || status == 'inactive') return false;
+    return true;
+  }
+
+  /// Syncs activation status to matching user records in `{tenantId}/data/users`.
+  Future<void> syncUserAccountActiveStatus({
+    required String tenantId,
+    required String email,
+    required bool isActive,
+  }) async {
+    final cleanTenant = tenantId.trim();
+    final cleanEmail = email.replaceAll(RegExp(r'\s+'), '').trim().toLowerCase();
+    if (cleanTenant.isEmpty ||
+        cleanTenant == 'global_user_directory' ||
+        cleanEmail.isEmpty) {
+      return;
+    }
+    try {
+      final snap = await FirestoreService.instance
+          .collection('users', tenantId: cleanTenant)
+          .where('email', isEqualTo: cleanEmail)
+          .get();
+      for (final doc in snap.docs) {
+        await doc.reference.set({
+          'isActive': isActive,
+          'status': isActive ? 'Active' : 'Deactivated',
+          'statusUpdatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+    } catch (e) {
+      debugPrint('syncUserAccountActiveStatus error: $e');
+    }
+  }
+
   Future<Map<String, dynamic>> loginUser(String email, String password) async {
     try {
       final cleanEmail = email
@@ -638,6 +1115,36 @@ class AuthStateService extends ChangeNotifier {
       final userData = doc.data() as Map<String, dynamic>;
       final role = userData['role'] ?? 'user';
 
+      if (role == 'engineer' || role == 'customer') {
+        final bool isAccountActive = role == 'engineer'
+            ? await isEngineerAccountVerifiedActive(
+                tenantId: scope,
+                email: cleanEmail,
+                username:
+                    (userData['Username'] ?? userData['name'] ?? '').toString(),
+              )
+            : await isCustomerAccountVerifiedActive(
+                tenantId: scope,
+                email: cleanEmail,
+                customerId:
+                    (userData['Id'] ??
+                            userData['customerId'] ??
+                            userData['id'] ??
+                            '')
+                        .toString(),
+              );
+
+        if (!isAccountActive) {
+          await auth.signOut();
+          return {
+            'success': false,
+            'isDeactivated': true,
+            'message':
+                'Your account has been deactivated. Please contact your organization.',
+          };
+        }
+      }
+
       // Check subscription status
       final isSubscribed = await FirestoreService.instance.isTenantActive(
         tenantId: scope,
@@ -683,12 +1190,14 @@ class AuthStateService extends ChangeNotifier {
       }
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(kIsLoggedIn, true);
-      await prefs.setBool(_kIsRegistered, true); // Ensure this is set
-      await prefs.setString(kUserRole, role);
-      await prefs.setString(_kUserRole, role);
-      await prefs.setString(kTenantId, scope);
-      await prefs.setString(kDatabaseName, scope);
+      await Future.wait([
+        prefs.setBool(kIsLoggedIn, true),
+        prefs.setBool(_kIsRegistered, true), // Ensure this is set
+        prefs.setString(kUserRole, role),
+        prefs.setString(_kUserRole, role),
+        prefs.setString(kTenantId, scope),
+        prefs.setString(kDatabaseName, scope),
+      ]);
 
       if (role == 'admin' || role == 'Owner') {
         await saveAdminSession(
@@ -777,21 +1286,27 @@ class AuthStateService extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    stopEngineerStatusMonitor();
+    stopCustomerStatusMonitor();
     try {
-      await NotificationService.instance.unregisterToken();
+      await NotificationService.instance
+          .unregisterToken()
+          .timeout(const Duration(milliseconds: 1200));
     } catch (e) {
       debugPrint(
         'AuthStateService: Error unregistering notification token: $e',
       );
     }
 
-    try {
-      await auth.signOut();
-    } catch (e) {
-      debugPrint('AuthStateService: Error signing out Firebase Auth: $e');
-    }
-
-    await clearLocalSession();
+    await Future.wait([
+      auth
+          .signOut()
+          .timeout(const Duration(seconds: 2))
+          .catchError((e) {
+            debugPrint('AuthStateService: Error signing out Firebase Auth: $e');
+          }),
+      clearLocalSession(),
+    ]);
   }
 
   /// Clears all persisted and in-memory session state locally without waiting
@@ -813,6 +1328,14 @@ class AuthStateService extends ChangeNotifier {
       'engineerEmail',
       'engineerUserId',
       kCustomerEmail,
+      'customerId',
+      'customerName',
+      'customerPhone',
+      'phoneNumber',
+      'userId',
+      'fcm_registered_role',
+      'fcm_registered_user_id',
+      'fcm_registered_tenant',
       _kIsRegistered,
       kTenantId,
       kDatabaseName,
@@ -987,70 +1510,111 @@ class AuthStateService extends ChangeNotifier {
           return const admindashboard();
         }
 
-        // Route directly to Service Engineer Dashboard
+        // Route directly to Service Engineer Dashboard only if latest status is Active
         if (role == 'engineer') {
           final resolvedName =
               engineerName ?? prefs.getString(kEngineerName) ?? '';
           final email = prefs.getString(kEngineerEmail) ?? '';
           final tenantId = prefs.getString(kTenantId);
 
-          if (tenantId != null && tenantId.isNotEmpty) {
-            // Register FCM token for Engineer on session restore
-            NotificationService.instance.registerToken(
-              role: 'engineer',
-              userId: FirebaseAuth.instance.currentUser?.uid ?? resolvedName,
-              username: resolvedName,
-              email: email,
-              tenantId: tenantId,
-            );
+          final isEngineerActive =
+              tenantId != null &&
+              tenantId.isNotEmpty &&
+              await isEngineerAccountVerifiedActive(
+                tenantId: tenantId,
+                email: email,
+                username: resolvedName,
+              );
 
-            // Background branding sync
-            FirestoreService.instance.syncBranding(tenantId).catchError((e) {});
+          if (!isEngineerActive) {
+            await clearLocalSession();
+            try {
+              await auth.signOut();
+            } catch (_) {}
+            return const UnifiedLoginScreen(showDeactivatedDialog: true);
+          }
 
-            // Trigger anonymous auth in background so Firestore security rules succeed
-            if (FirebaseAuth.instance.currentUser == null) {
-              FirebaseAuth.instance
-                  .signInAnonymously()
-                  .then<void>((_) {})
-                  .catchError((e) {
-                    debugPrint('Background anonymous auth failed: $e');
-                  });
-            }
+          // Register FCM token for Engineer on session restore
+          NotificationService.instance.registerToken(
+            role: 'engineer',
+            userId: FirebaseAuth.instance.currentUser?.uid ?? resolvedName,
+            username: resolvedName,
+            email: email,
+            tenantId: tenantId,
+          );
+
+          // Background branding sync
+          FirestoreService.instance.syncBranding(tenantId).catchError((e) {});
+
+          // Trigger anonymous auth in background so Firestore security rules succeed
+          if (FirebaseAuth.instance.currentUser == null) {
+            FirebaseAuth.instance
+                .signInAnonymously()
+                .then<void>((_) {})
+                .catchError((e) {
+                  debugPrint('Background anonymous auth failed: $e');
+                });
           }
 
           return EngineerPage(userEmail: email, userName: resolvedName);
         }
 
-        // Route directly to Customer Dashboard
+        // Route directly to Customer Dashboard only when explicitly logged in with valid email and tenantId
         if (role == 'customer') {
-          final tenantId = prefs.getString(kTenantId);
+          final tenantId = (prefs.getString(kTenantId) ??
+                  prefs.getString(kDatabaseName) ??
+                  '')
+              .trim();
+          final custEmail = (customerEmail ?? '').trim();
 
-          if (tenantId != null && tenantId.isNotEmpty) {
-            // Register FCM token for Customer on session restore
-            final custEmail = prefs.getString('email') ?? '';
-            final customerUser = FirebaseAuth.instance.currentUser;
-            final custId =
-                prefs.getString('customerId') ?? customerUser?.uid ?? '';
-            NotificationService.instance.registerToken(
-              role: 'customer',
-              userId: customerUser?.uid ?? custId,
-              email: custEmail,
-              tenantId: tenantId,
-              customerId: custId,
+          if (!isExplicitlyLoggedIn ||
+              custEmail.isEmpty ||
+              tenantId.isEmpty ||
+              tenantId == 'global_user_directory') {
+            debugPrint(
+              'AuthStateService: Incomplete or logged-out customer session detected, clearing and showing RoleSelectionScreen',
             );
+            await clearLocalSession();
+            return const RoleSelectionScreen();
+          }
 
-            // Background branding sync
-            FirestoreService.instance.syncBranding(tenantId).catchError((e) {});
+          final customerUser = FirebaseAuth.instance.currentUser;
+          final custId =
+              prefs.getString('customerId') ?? customerUser?.uid ?? '';
 
-            // Trigger anonymous auth in background so Firestore security rules succeed
-            if (FirebaseAuth.instance.currentUser == null) {
-              FirebaseAuth.instance
-                  .signInAnonymously()
-                  .then<void>((_) {})
-                  .catchError((e) {
-                    debugPrint('Background anonymous auth failed: $e');
-                  });
-            }
+          final isCustomerActive = await isCustomerAccountVerifiedActive(
+            tenantId: tenantId,
+            email: custEmail,
+            customerId: custId,
+          );
+          if (!isCustomerActive) {
+            await clearLocalSession();
+            try {
+              await auth.signOut();
+            } catch (_) {}
+            return const UnifiedLoginScreen(showDeactivatedDialog: true);
+          }
+
+          // Register FCM token for Customer on session restore
+          NotificationService.instance.registerToken(
+            role: 'customer',
+            userId: customerUser?.uid ?? custId,
+            email: custEmail,
+            tenantId: tenantId,
+            customerId: custId,
+          );
+
+          // Background branding sync
+          FirestoreService.instance.syncBranding(tenantId).catchError((e) {});
+
+          // Trigger anonymous auth in background so Firestore security rules succeed
+          if (FirebaseAuth.instance.currentUser == null) {
+            FirebaseAuth.instance
+                .signInAnonymously()
+                .then<void>((_) {})
+                .catchError((e) {
+                  debugPrint('Background anonymous auth failed: $e');
+                });
           }
 
           return const AMCCustomerMainPage();

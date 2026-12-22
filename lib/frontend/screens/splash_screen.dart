@@ -90,9 +90,10 @@ class _SplashScreenState extends State<SplashScreen>
 
   Future<void> _handleInitialLaunch() async {
     Widget target = const RoleSelectionScreen();
+    AppUpdateInfo? updateInfo;
 
     try {
-      // Execute initial screen determination, background checks, and minimum 1.5s delay in parallel
+      // Execute initial screen determination, background checks, update check, and minimum 1.5s delay in parallel
       final results = await Future.wait([
         // Task 1: Determine initial screen directly from persistent session
         AuthStateService.instance.getInitialScreen().catchError((e) {
@@ -103,9 +104,15 @@ class _SplashScreenState extends State<SplashScreen>
         _performBackgroundChecks(),
         // Task 3: Minimum visual display duration (1500ms) for a smooth splash entrance
         Future.delayed(const Duration(milliseconds: 1500)),
+        // Task 4: Pre-fetch app update info in parallel so we don't block after splash
+        (AppUpdateService.instance.lastKnownInfo != null
+                ? Future.value(AppUpdateService.instance.lastKnownInfo)
+                : AppUpdateService.instance.checkUpdateInfo())
+            .catchError((_) => null),
       ]);
 
       target = results[0] as Widget;
+      updateInfo = results[3] as AppUpdateInfo?;
     } catch (e) {
       debugPrint('SplashScreen initialization error: $e');
       target = await AuthStateService.instance.getInitialScreen().catchError(
@@ -116,8 +123,6 @@ class _SplashScreenState extends State<SplashScreen>
     if (!mounted) return;
 
     // If a mandatory update is required, halt entry and present the non-dismissible modal directly on splash.
-    final updateInfo = AppUpdateService.instance.lastKnownInfo ??
-        await AppUpdateService.instance.checkUpdateInfo();
     if (updateInfo != null && updateInfo.isMandatory) {
       if (!mounted) return;
       AppUpdateService.instance.showUpdateDialog(context, updateInfo);

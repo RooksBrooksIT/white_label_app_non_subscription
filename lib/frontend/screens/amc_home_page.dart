@@ -373,31 +373,33 @@ class _AmcCustomerHomePageState extends State<AmcCustomerHomePage> {
         showDialog(
           context: context,
           builder: (context) => AlertDialog(
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Lottie.asset(
-                  'assets/success.json',
-                  width: 150,
-                  height: 150,
-                  repeat: false,
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Details Submitted Successfully!',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Ticket ID: $ticketId',
-                  style: const TextStyle(color: Colors.grey),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Our team will contact you soon.',
-                  textAlign: TextAlign.center,
-                ),
-              ],
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Lottie.asset(
+                    'assets/success.json',
+                    width: 150,
+                    height: 150,
+                    repeat: false,
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Details Submitted Successfully!',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Ticket ID: $ticketId',
+                    style: const TextStyle(color: Colors.grey),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Our team will contact you soon.',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
             ),
             actions: [
               TextButton(
@@ -518,6 +520,7 @@ class _AmcCustomerHomePageState extends State<AmcCustomerHomePage> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
+          isExpanded: true,
           initialValue: value,
           decoration: InputDecoration(
             filled: true,
@@ -1073,7 +1076,7 @@ class GradientButton extends StatelessWidget {
   }
 }
 
-class CustomerNavigationDrawer extends StatelessWidget {
+class CustomerNavigationDrawer extends StatefulWidget {
   final String userName;
   final String userEmail;
   final VoidCallback onLogout;
@@ -1086,7 +1089,27 @@ class CustomerNavigationDrawer extends StatelessWidget {
   });
 
   @override
+  State<CustomerNavigationDrawer> createState() =>
+      _CustomerNavigationDrawerState();
+}
+
+class _CustomerNavigationDrawerState extends State<CustomerNavigationDrawer> {
+  late final Future<DocumentSnapshot> _userProfileFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _userProfileFuture = FirestoreService.instance
+        .collection('users')
+        .doc(FirebaseAuth.instance.currentUser?.uid)
+        .get();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final userName = widget.userName;
+    final userEmail = widget.userEmail;
+    final onLogout = widget.onLogout;
     return Drawer(
       backgroundColor: ProfessionalTheme.surface(context),
       child: Column(
@@ -1110,10 +1133,7 @@ class CustomerNavigationDrawer extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 FutureBuilder<DocumentSnapshot>(
-                  future: FirestoreService.instance
-                      .collection('users')
-                      .doc(FirebaseAuth.instance.currentUser?.uid)
-                      .get(),
+                  future: _userProfileFuture,
                   builder: (context, snapshot) {
                     String? photoUrl;
                     if (snapshot.hasData &&

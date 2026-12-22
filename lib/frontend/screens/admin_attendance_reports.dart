@@ -171,6 +171,7 @@ class _AdminAttendanceReportsPageState
                         ),
                       )
                     : DropdownButtonFormField<String>(
+                        isExpanded: true,
                         decoration: InputDecoration(
                           labelText: 'Staff Member',
                           labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
@@ -261,6 +262,7 @@ class _AdminAttendanceReportsPageState
               const SizedBox(width: 8),
               Expanded(
                 child: DropdownButtonFormField<int>(
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'By Month',
                     labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),

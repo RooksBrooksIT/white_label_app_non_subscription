@@ -41,18 +41,8 @@ class StorageService {
       }
 
       final ref = _storage.ref().child(path);
-      final uploadTask = ref.putFile(file);
-
-      // Monitor progress (optional but good for debug)
-      uploadTask.snapshotEvents.listen((event) {
-        print(
-          'StorageService: Progress: ${event.bytesTransferred}/${event.totalBytes}',
-        );
-      });
-
-      final snapshot = await uploadTask;
+      final snapshot = await ref.putFile(file);
       final downloadUrl = await snapshot.ref.getDownloadURL();
-      print('StorageService: Upload successful. URL: $downloadUrl');
 
       // Immediately cache the newly uploaded logo locally for instant subsequent loads
       try {
@@ -135,23 +125,73 @@ class StorageService {
         await cacheDir.create(recursive: true);
       }
       final cacheFile = File('${cacheDir.path}/branding_logo_$tenantId.png');
-      await cacheFile.writeAsBytes(await file.readAsBytes(), flush: true);
+      await file.copy(cacheFile.path);
 
       _memoryCachedLogoFile = cacheFile;
       _memoryCachedLogoTenant = tenantId;
       _memoryCachedLogoUrl = logoUrl;
 
       final prefs = await SharedPreferences.getInstance();
-      if (logoUrl != null && logoUrl.isNotEmpty) {
-        await prefs.setString('cached_logo_url_$tenantId', logoUrl);
-      }
-      await prefs.setString('cached_logo_path_$tenantId', cacheFile.path);
+      await Future.wait([
+        if (logoUrl != null && logoUrl.isNotEmpty)
+          prefs.setString('cached_logo_url_$tenantId', logoUrl),
+        prefs.setString('cached_logo_path_$tenantId', cacheFile.path),
+      ]);
 
       return cacheFile;
     } catch (e) {
       print('StorageService: Error caching logo file: $e');
       return null;
     }
+  }
+
+  /// Clears all cached logo state (in-memory, disk cache, and SharedPreferences).
+  Future<void> clearLogoCache({String? tenantId}) async {
+    _memoryCachedLogoFile = null;
+    _memoryCachedLogoTenant = null;
+    _memoryCachedLogoUrl = null;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final effectiveTenant =
+          (tenantId ?? ThemeService.instance.databaseName).trim();
+      await prefs.remove('logoUrl');
+      if (effectiveTenant.isNotEmpty) {
+        await Future.wait([
+          prefs.remove('cached_logo_url_$effectiveTenant'),
+          prefs.remove('cached_logo_path_$effectiveTenant'),
+        ]);
+        if (!kIsWeb) {
+          final docDir = await getApplicationDocumentsDirectory();
+          final cacheFile = File(
+            '${docDir.path}/logo_cache/branding_logo_$effectiveTenant.png',
+          );
+          if (await cacheFile.exists()) {
+            await cacheFile.delete();
+          }
+        }
+      }
+    } catch (e) {
+      print('StorageService: Error clearing logo cache: $e');
+    }
+  }
+
+  /// Deletes the uploaded branding logo from Firebase Storage (best-effort)
+  /// and clears local logo caches.
+  Future<void> removeLogo({String? tenantId}) async {
+    final effectiveTenant =
+        (tenantId ?? ThemeService.instance.databaseName).trim();
+    if (effectiveTenant.isNotEmpty) {
+      try {
+        await _storage
+            .ref()
+            .child('images/$effectiveTenant/branding/logo.png')
+            .delete();
+      } catch (_) {
+        // Ignore if file does not exist in Storage
+      }
+    }
+    await clearLogoCache(tenantId: effectiveTenant);
   }
 
   /// Retrieves the branding logo file from local cache immediately if present.
@@ -174,15 +214,14 @@ class StorageService {
       if (effectiveTenant.isEmpty) return null;
 
       final prefs = await SharedPreferences.getInstance();
-      final String? effectiveLogoUrl = logoUrl ?? ThemeService.instance.logoUrl ?? prefs.getString('logoUrl');
-      final String? cachedUrl = prefs.getString('cached_logo_url_$effectiveTenant');
-
-      final docDir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory('${docDir.path}/logo_cache');
-      if (!await cacheDir.exists()) {
-        await cacheDir.create(recursive: true);
+      final String? effectiveLogoUrl =
+          logoUrl ?? ThemeService.instance.logoUrl ?? prefs.getString('logoUrl');
+      if (effectiveLogoUrl == null || effectiveLogoUrl.trim().isEmpty) {
+        await clearLogoCache(tenantId: effectiveTenant);
+        return null;
       }
-      final cacheFile = File('${cacheDir.path}/branding_logo_$effectiveTenant.png');
+      final String? cachedUrl =
+          prefs.getString('cached_logo_url_$effectiveTenant');
 
       // Check if URL has changed (Admin updated logo from another device or web)
       bool urlChanged = false;
@@ -195,7 +234,7 @@ class StorageService {
         }
       }
 
-      // 1. Check fast in-memory cache first
+      // 1. Check fast in-memory cache first (avoids filesystem directory lookup)
       if (!forceRefresh &&
           !urlChanged &&
           _memoryCachedLogoFile != null &&
@@ -204,6 +243,13 @@ class StorageService {
           _memoryCachedLogoFile!.lengthSync() > 0) {
         return _memoryCachedLogoFile;
       }
+
+      final docDir = await getApplicationDocumentsDirectory();
+      final cacheDir = Directory('${docDir.path}/logo_cache');
+      if (!await cacheDir.exists()) {
+        await cacheDir.create(recursive: true);
+      }
+      final cacheFile = File('${cacheDir.path}/branding_logo_$effectiveTenant.png');
 
       // 2. Check local disk cache
       if (!forceRefresh &&
@@ -336,7 +382,7 @@ class StorageService {
           }
           final cacheFile =
               File('${cacheDir.path}/office_pay_qr_$tenantId.png');
-          await cacheFile.writeAsBytes(await file.readAsBytes(), flush: true);
+          await file.copy(cacheFile.path);
           _memoryCachedQRFile = cacheFile;
           _memoryCachedTenant = tenantId;
         } catch (_) {}

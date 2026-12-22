@@ -210,6 +210,7 @@ class _EngineershiftscreenState extends State<Engineershiftscreen> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: 'Select Engineer',
               labelStyle: GoogleFonts.inter(color: const Color(0xFF64748B)),
@@ -270,6 +271,7 @@ class _EngineershiftscreenState extends State<Engineershiftscreen> {
               const SizedBox(width: 14),
               Expanded(
                 child: DropdownButtonFormField<String>(
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Shift',
                     labelStyle: GoogleFonts.inter(color: const Color(0xFF64748B)),

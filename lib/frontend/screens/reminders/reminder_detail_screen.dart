@@ -42,6 +42,258 @@ class _ReminderDetailBody extends StatefulWidget {
 
 class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
   bool _isMutating = false;
+  bool _showRescheduleSection = false;
+  DateTime _rescheduleDate = DateTime.now().add(const Duration(days: 1));
+  TimeOfDay _rescheduleTime = const TimeOfDay(hour: 10, minute: 0);
+  final TextEditingController _rescheduleNotesController =
+      TextEditingController();
+
+  @override
+  void dispose() {
+    _rescheduleNotesController.dispose();
+    super.dispose();
+  }
+
+  void _openRescheduleSection(ReminderRecord reminder) {
+    if (_isMutating) return;
+    setState(() {
+      _showRescheduleSection = !_showRescheduleSection;
+      if (_showRescheduleSection) {
+        final nextPending = reminder.reminderSchedules
+            .where((s) => s.status == 'pending')
+            .toList()
+          ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+        final base = nextPending.isNotEmpty
+            ? nextPending.first.scheduledAt
+            : (reminder.dueDate.isAfter(DateTime.now())
+                  ? reminder.dueDate
+                  : DateTime.now().add(const Duration(days: 1)));
+        _rescheduleDate = DateTime(base.year, base.month, base.day);
+        _rescheduleTime = TimeOfDay(hour: base.hour, minute: base.minute);
+        _rescheduleNotesController.clear();
+      }
+    });
+  }
+
+  Future<void> _saveReschedule(ReminderRecord reminder) async {
+    if (_isMutating) return;
+    final scheduledAt = DateTime(
+      _rescheduleDate.year,
+      _rescheduleDate.month,
+      _rescheduleDate.day,
+      _rescheduleTime.hour,
+      _rescheduleTime.minute,
+    );
+
+    if (!scheduledAt.isAfter(DateTime.now())) {
+      _showSnack(
+        'Please select a future date and time to reschedule.',
+        isError: true,
+      );
+      return;
+    }
+
+    final noteInput = _rescheduleNotesController.text.trim();
+    final existingNotes = reminder.notes.trim();
+    final formattedSchedule = DateFormat(
+      'dd MMM yyyy, hh:mm a',
+    ).format(scheduledAt);
+    final updatedNotes = noteInput.isEmpty
+        ? existingNotes
+        : (existingNotes.isEmpty
+              ? '[Rescheduled $formattedSchedule]: $noteInput'
+              : '$existingNotes\n[Rescheduled $formattedSchedule]: $noteInput');
+
+    final historicalSchedules = reminder.reminderSchedules
+        .where((s) => s.status != 'pending')
+        .toList();
+    final rescheduledEntry = ReminderScheduleEntry(
+      scheduleId: 'sch_${scheduledAt.millisecondsSinceEpoch}_0',
+      scheduledAt: scheduledAt,
+      isPostExpiryFollowUp: false,
+      label: 'Rescheduled',
+      status: 'pending',
+    );
+    final updatedSchedules = [...historicalSchedules, rescheduledEntry]
+      ..sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+
+    final updatedDueDate = endOfLocalCalendarDay(scheduledAt);
+
+    setState(() => _isMutating = true);
+    try {
+      await ReminderService.instance.saveReminder(
+        reminderId: reminder.id,
+        tenantId: widget.tenantId,
+        reminderTitle: reminder.reminderTitle,
+        customerType: reminder.customerType,
+        customerId: reminder.customerId,
+        customerName: reminder.customerName,
+        customerPhone: reminder.customerPhone,
+        customerEmail: reminder.customerEmail,
+        mainCategory: reminder.mainCategory,
+        subcategory: reminder.subcategory,
+        itemName: reminder.itemName,
+        referenceId: reminder.referenceId,
+        linkedBarcodeDocId: reminder.linkedBarcodeDocId,
+        linkedBarcode: reminder.linkedBarcode,
+        linkedAssetSummary: reminder.linkedAssetSummary,
+        startDate: reminder.startDate,
+        dueDate: updatedDueDate,
+        categoryDetails: reminder.categoryDetails,
+        reminderSchedules: updatedSchedules,
+        inAppChannel: reminder.inAppChannel,
+        emailChannel: reminder.emailChannel,
+        assignedStaffId: reminder.assignedStaffId,
+        assignedStaffName: reminder.assignedStaffName,
+        notes: updatedNotes,
+        attachments: reminder.attachments,
+      );
+      if (!mounted) return;
+      _rescheduleNotesController.clear();
+      setState(() => _showRescheduleSection = false);
+      _showSnack('Reminder rescheduled to $formattedSchedule');
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(
+        ReminderService.formatErrorMessage(
+          e,
+          fallback: 'Failed to reschedule reminder. Please try again.',
+        ),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isMutating = false);
+    }
+  }
+
+  Future<void> handleAssignStaff(ReminderRecord reminder) async {
+    if (_isMutating) return;
+    setState(() => _isMutating = true);
+    List<StaffMemberOption> staffList = const [];
+    try {
+      staffList = await ReminderService.instance.fetchOrganizationStaff(
+        tenantId: widget.tenantId,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isMutating = false);
+        _showSnack(
+          ReminderService.formatErrorMessage(
+            e,
+            fallback: 'Failed to load engineers.',
+          ),
+          isError: true,
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _isMutating = false);
+
+    if (staffList.isEmpty) {
+      _showSnack(
+        'No eligible engineers found in your organization.',
+        isError: true,
+      );
+      return;
+    }
+
+    StaffMemberOption? selected;
+    for (final s in staffList) {
+      if (s.id == reminder.assignedStaffId ||
+          (reminder.assignedStaffName.isNotEmpty &&
+              s.name.toLowerCase() ==
+                  reminder.assignedStaffName.toLowerCase())) {
+        selected = s;
+        break;
+      }
+    }
+
+    final confirmed = await showDialog<StaffMemberOption>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          title: const Text(
+            'Assign Engineer',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+          ),
+          content: DropdownButtonFormField<String>(
+            initialValue: selected?.id,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Select Engineer *',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            items: staffList
+                .map(
+                  (s) => DropdownMenuItem<String>(
+                    value: s.id,
+                    child: Text(
+                      '${s.name} (${s.roleLabel})',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: (id) {
+              if (id == null) return;
+              setDialogState(() {
+                selected = staffList.firstWhere((s) => s.id == id);
+              });
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: selected == null
+                  ? null
+                  : () => Navigator.pop(ctx, selected),
+              child: const Text('Assign'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == null || !mounted) return;
+    if (confirmed.id.trim().isEmpty || confirmed.name.trim().isEmpty) {
+      _showSnack('Selected Engineer is missing required details.', isError: true);
+      return;
+    }
+
+    setState(() => _isMutating = true);
+    try {
+      final result = await ReminderService.instance.assignEngineerAndSyncTicket(
+        reminderId: reminder.id,
+        staffId: confirmed.id,
+        staffName: confirmed.name,
+        tenantId: widget.tenantId,
+      );
+      if (!mounted) return;
+      _showSnack(
+        'Assigned to ${result.staffName} · Ticket ${result.ticketId} ${result.createdNew ? 'created' : 'updated'}',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(
+        ReminderService.formatErrorMessage(
+          e,
+          fallback: 'Failed to assign engineer.',
+        ),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _isMutating = false);
+    }
+  }
 
   Future<void> _transition(
     ReminderRecord reminder,
@@ -306,6 +558,8 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                       ),
                       if (reminder.assignedStaffName.isNotEmpty)
                         _DetailLine('Assigned Staff', reminder.assignedStaffName),
+                      if (reminder.linkedTicketId.isNotEmpty)
+                        _DetailLine('Linked Ticket', reminder.linkedTicketId),
                       _DetailLine(
                         'Channels',
                         [
@@ -355,19 +609,14 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                       ElevatedButton.icon(
                         onPressed: _isMutating
                             ? null
-                            : () => _transition(
-                                reminder,
-                                'renewed',
-                                promptTitle: 'Mark as Renewed',
-                                askNote: true,
-                              ),
+                            : () => _openRescheduleSection(reminder),
                         icon: const Icon(
-                          Icons.autorenew_rounded,
+                          Icons.event_repeat_rounded,
                           color: Colors.white,
                           size: 18,
                         ),
                         label: const Text(
-                          'Mark Renewed',
+                          'Reschedule',
                           style: TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w700,
@@ -375,6 +624,25 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                         ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0D9488),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _isMutating
+                            ? null
+                            : () => handleAssignStaff(reminder),
+                        icon: Icon(
+                          Icons.engineering_rounded,
+                          color: primaryColor,
+                          size: 18,
+                        ),
+                        label: Text(
+                          reminder.assignedStaffName.isNotEmpty
+                              ? 'Reassign Engineer'
+                              : 'Assign Engineer',
+                          style: TextStyle(
+                            color: primaryColor,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                       OutlinedButton.icon(
@@ -413,6 +681,132 @@ class _ReminderDetailBodyState extends State<_ReminderDetailBody> {
                       ),
                   ],
                 ),
+
+                // Reschedule Details Section
+                if (_showRescheduleSection && !status.isTerminal) ...[
+                  const SizedBox(height: 16),
+                  _BoxCard(
+                    title: 'Reschedule Details',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isMutating
+                                    ? null
+                                    : () async {
+                                        final picked = await showDatePicker(
+                                          context: context,
+                                          initialDate: _rescheduleDate,
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(2100),
+                                        );
+                                        if (picked != null && mounted) {
+                                          setState(
+                                            () => _rescheduleDate = picked,
+                                          );
+                                        }
+                                      },
+                                icon: const Icon(
+                                  Icons.calendar_today_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  DateFormat('dd MMM yyyy').format(
+                                    _rescheduleDate,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _isMutating
+                                    ? null
+                                    : () async {
+                                        final picked = await showTimePicker(
+                                          context: context,
+                                          initialTime: _rescheduleTime,
+                                        );
+                                        if (picked != null && mounted) {
+                                          setState(
+                                            () => _rescheduleTime = picked,
+                                          );
+                                        }
+                                      },
+                                icon: const Icon(
+                                  Icons.access_time_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(_rescheduleTime.format(context)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _rescheduleNotesController,
+                          maxLines: 3,
+                          enabled: !_isMutating,
+                          decoration: InputDecoration(
+                            labelText: 'Notes (optional)',
+                            hintText:
+                                'Add reason or comments about rescheduling...',
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: _isMutating
+                                  ? null
+                                  : () => setState(
+                                      () => _showRescheduleSection = false,
+                                    ),
+                              child: const Text('Cancel'),
+                            ),
+                            const SizedBox(width: 8),
+                            ElevatedButton.icon(
+                              onPressed: _isMutating
+                                  ? null
+                                  : () => _saveReschedule(reminder),
+                              icon: _isMutating
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.save_rounded,
+                                      size: 17,
+                                      color: Colors.white,
+                                    ),
+                              label: const Text(
+                                'Save Reschedule',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D9488),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
 
                 // Linked Barcode / Asset Card (Live from Barcode_Scanning_Details)
                 if (reminder.linkedBarcodeDocId.isNotEmpty) ...[

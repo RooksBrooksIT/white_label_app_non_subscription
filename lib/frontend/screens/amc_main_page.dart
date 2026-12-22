@@ -20,6 +20,7 @@ import 'package:subscription_rooks_app/widgets/interactive_tour/tour_step_model.
 import 'package:subscription_rooks_app/frontend/screens/admin_tickets_overview.dart'
     show computeTicketPagination;
 import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
+import 'package:subscription_rooks_app/widgets/organization_brand_logo.dart';
 
 class AMCTrackMyService extends StatefulWidget {
   final String customerName;
@@ -73,10 +74,12 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
   static const int _pageSize = 10;
   int _livePage = 1;
   int _completedPage = 1;
+  late final Stream<List<DocumentSnapshot>> _ticketsStream;
 
   @override
   void initState() {
     super.initState();
+    _ticketsStream = FirestoreService.instance.getAllTicketsCombinedStream();
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       NotificationService.instance.registerToken(
@@ -163,7 +166,7 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
         foregroundColor: Colors.white,
         actionsIconTheme: const IconThemeData(color: Colors.white),
         title: Text(
-          ThemeService.instance.appName,
+          OrganizationBrandLogo.resolveAppName(),
           style: const TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w800,
@@ -194,7 +197,7 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
       body: Stack(
         children: [
           StreamBuilder<List<DocumentSnapshot>>(
-            stream: FirestoreService.instance.getAllTicketsCombinedStream(),
+            stream: _ticketsStream,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return Center(
@@ -2126,33 +2129,43 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
   Widget _buildActionIndicator(
     String label,
     IconData icon,
-    VoidCallback onTap, {
+    VoidCallback? onTap, {
     bool isDanger = false,
+    bool isDisabled = false,
   }) {
+    final effectiveDisabled = isDisabled || onTap == null;
+    final foregroundColor = effectiveDisabled
+        ? const Color(0xFF94A3B8)
+        : (isDanger ? Colors.red : Theme.of(context).primaryColor);
+    final backgroundColor = effectiveDisabled
+        ? const Color(0xFFF1F5F9)
+        : (isDanger
+              ? Colors.red.withValues(alpha: 0.05)
+              : Theme.of(context).primaryColor.withValues(alpha: 0.05));
+    final borderColor = effectiveDisabled
+        ? const Color(0xFFE2E8F0)
+        : (isDanger
+              ? Colors.red.withValues(alpha: 0.1)
+              : Theme.of(context).primaryColor.withValues(alpha: 0.1));
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: onTap,
+        onTap: effectiveDisabled ? null : onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           decoration: BoxDecoration(
-            color: isDanger
-                ? Colors.red.withValues(alpha: 0.05)
-                : Theme.of(context).primaryColor.withValues(alpha: 0.05),
+            color: backgroundColor,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isDanger
-                  ? Colors.red.withValues(alpha: 0.1)
-                  : Theme.of(context).primaryColor.withValues(alpha: 0.1),
-            ),
+            border: Border.all(color: borderColor),
           ),
           child: Row(
             children: [
               Icon(
                 icon,
                 size: 16,
-                color: isDanger ? Colors.red : Theme.of(context).primaryColor,
+                color: foregroundColor,
               ),
               const SizedBox(width: 8),
               Text(
@@ -2160,7 +2173,7 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
-                  color: isDanger ? Colors.red : Theme.of(context).primaryColor,
+                  color: foregroundColor,
                 ),
               ),
             ],
@@ -3509,8 +3522,18 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
                         );
                       },
                     )
-                  else if (statusInfo.label != 'Completed' &&
-                      statusInfo.label != 'In Progress' &&
+                  else if (isCompleted ||
+                      isOrderDelivered ||
+                      statusInfo.label == 'Completed' ||
+                      statusInfo.label == 'Delivered')
+                    _buildActionIndicator(
+                      "Cancel",
+                      Icons.close_rounded,
+                      null,
+                      isDanger: true,
+                      isDisabled: true,
+                    )
+                  else if (statusInfo.label != 'In Progress' &&
                       statusInfo.label != 'CANCELLED' &&
                       !isCanceled)
                     _buildActionIndicator("Cancel", Icons.close_rounded, () {
@@ -4288,6 +4311,12 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
     loadUserData();
   }
 
+  @override
+  void dispose() {
+    AuthStateService.instance.stopCustomerStatusMonitor();
+    super.dispose();
+  }
+
   Future<void> _checkAndStartCustomerTour({bool force = false}) async {
     if (!mounted) return;
     final prefs = await SharedPreferences.getInstance();
@@ -4382,22 +4411,36 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
   }
 
   Future<void> loadUserData() async {
-    setState(() {
-      isLoading = true;
-    });
     try {
-      SharedPreferences prefs = await SharedPreferences.getInstance();
+      final prefs = await SharedPreferences.getInstance();
       final email = prefs.getString('email');
       final tenantIdFromPrefs =
           prefs.getString('tenantId') ?? prefs.getString('databaseName');
+      final cachedName = (prefs.getString('customerName') ?? '').trim();
+      final cachedCustId = (prefs.getString('customerId') ?? '').trim();
+      final cachedPhone = (prefs.getString('customerPhone') ??
+              prefs.getString('phoneNumber') ??
+              '')
+          .trim();
 
-      setState(() {
-        userEmail = email;
-      });
+      if (mounted) {
+        setState(() {
+          userEmail = email;
+          if (cachedName.isNotEmpty) userName = cachedName;
+          if (cachedCustId.isNotEmpty) customerId = cachedCustId;
+          if (cachedPhone.isNotEmpty) phoneNumber = cachedPhone;
+          // If cached customer profile exists from login, show dashboard immediately
+          if (cachedName.isNotEmpty && cachedCustId.isNotEmpty) {
+            isLoading = false;
+          }
+        });
+      }
 
-      // Sync branding even if user data is still loading or if email is null
-      if (tenantIdFromPrefs != null) {
-        await FirestoreService.instance.syncBranding(tenantIdFromPrefs);
+      // Sync branding in background (ThemeService notifies listeners when updated)
+      if (tenantIdFromPrefs != null && tenantIdFromPrefs.isNotEmpty) {
+        FirestoreService.instance
+            .syncBranding(tenantIdFromPrefs)
+            .catchError((_) {});
       }
 
       if (email != null) {
@@ -4409,48 +4452,80 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
 
         if (query.docs.isNotEmpty) {
           final userData = query.docs.first.data();
-          setState(() {
-            userName = userData['name'] ?? 'Guest';
-            customerId = userData['Id'] ?? '';
-            phoneNumber =
-                (userData['Phone Number'] ?? userData['phonenumber'])
-                    ?.toString() ??
-                '';
-          });
+          final resolvedName = (userData['name'] ?? 'Guest').toString();
+          final resolvedCustId = (userData['Id'] ?? '').toString();
+          final resolvedPhone =
+              (userData['Phone Number'] ?? userData['phonenumber'])
+                  ?.toString() ??
+              '';
 
-          // Register FCM token and start global notification handling for the customer
+          if (mounted) {
+            setState(() {
+              userName = resolvedName;
+              customerId = resolvedCustId;
+              phoneNumber = resolvedPhone;
+              isLoading = false;
+            });
+          }
+
+          // Cache customer profile for instant subsequent loads
+          Future.wait([
+            if (resolvedName.isNotEmpty)
+              prefs.setString('customerName', resolvedName),
+            if (resolvedCustId.isNotEmpty)
+              prefs.setString('customerId', resolvedCustId),
+            if (resolvedPhone.isNotEmpty)
+              prefs.setString('customerPhone', resolvedPhone),
+          ]).catchError((_) => <bool>[]);
+
+          // Register FCM token in background so it never blocks dashboard rendering
           final currentUser = FirebaseAuth.instance.currentUser;
-          await NotificationService.instance.registerToken(
-            role: 'customer',
-            userId: currentUser?.uid ?? customerId,
-            email: userEmail!,
-            tenantId: tenantIdFromPrefs,
-            customerId: customerId,
-            phoneNumber: phoneNumber,
-            displayName: userName,
-          );
-          NotificationService.instance.startCustomerNotificationListener(
-            customerId: customerId,
-            tenantId: tenantIdFromPrefs,
-          );
+          NotificationService.instance
+              .registerToken(
+                role: 'customer',
+                userId: currentUser?.uid ?? resolvedCustId,
+                email: userEmail ?? email,
+                tenantId: tenantIdFromPrefs,
+                customerId: resolvedCustId,
+                phoneNumber: resolvedPhone,
+                displayName: resolvedName,
+              )
+              .catchError((_) {});
+          if (resolvedCustId.isNotEmpty) {
+            NotificationService.instance.startCustomerNotificationListener(
+              customerId: resolvedCustId,
+              tenantId: tenantIdFromPrefs,
+            );
+          }
+          if (tenantIdFromPrefs != null && tenantIdFromPrefs.isNotEmpty) {
+            AuthStateService.instance.startCustomerStatusMonitor(
+              tenantId: tenantIdFromPrefs,
+              customerId: resolvedCustId,
+              email: userEmail ?? email,
+            );
+          }
         } else {
           final currentUser = FirebaseAuth.instance.currentUser;
           if (currentUser != null) {
-            await NotificationService.instance.registerToken(
-              role: 'customer',
-              userId: currentUser.uid,
-              email: userEmail ?? '',
-              tenantId: tenantIdFromPrefs,
-            );
+            NotificationService.instance
+                .registerToken(
+                  role: 'customer',
+                  userId: currentUser.uid,
+                  email: userEmail ?? '',
+                  tenantId: tenantIdFromPrefs,
+                )
+                .catchError((_) {});
           }
         }
       }
     } catch (e) {
-      print("Error loading user data: $e");
+      debugPrint("Error loading user data: $e");
     } finally {
-      setState(() {
-        isLoading = false;
-      });
+      if (mounted && isLoading) {
+        setState(() {
+          isLoading = false;
+        });
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         Future.delayed(const Duration(milliseconds: 600), () {
           if (mounted) _checkAndStartCustomerTour();
@@ -4469,7 +4544,7 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 380),
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -4529,16 +4604,20 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
                           onPressed: () => Navigator.of(context).pop(false),
                           style: TextButton.styleFrom(
                             backgroundColor: const Color(0xFFF1F5F9),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
                           ),
-                          child: const Text(
-                            'Cancel',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF475569),
+                          child: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'Cancel',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF475569),
+                              ),
                             ),
                           ),
                         ),
@@ -4553,29 +4632,34 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
                           style: ElevatedButton.styleFrom(
                             backgroundColor: primaryError,
                             elevation: 3,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
                             shadowColor: primaryError.withValues(alpha: 0.35),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
                           ),
-                          child: const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                'Logout',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w900,
+                          child: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  'Logout',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                SizedBox(width: 6),
+                                Icon(
+                                  Icons.arrow_forward_rounded,
+                                  size: 16,
                                   color: Colors.white,
                                 ),
-                              ),
-                              SizedBox(width: 6),
-                              Icon(
-                                Icons.arrow_forward_rounded,
-                                size: 16,
-                                color: Colors.white,
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -4673,26 +4757,10 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
                     ),
                   ],
                 ),
-                child: ThemeService.instance.logoUrl != null
-                    ? CircleAvatar(
-                        radius: 22,
-                        backgroundColor: Colors.white,
-                        backgroundImage: NetworkImage(
-                          ThemeService.instance.logoUrl!,
-                        ),
-                      )
-                    : CircleAvatar(
-                        radius: 22,
-                        backgroundColor: Colors.white.withValues(alpha: 0.2),
-                        child: Text(
-                          userName.isNotEmpty ? userName[0].toUpperCase() : 'C',
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
+                child: const OrganizationBrandLogo(
+                  radius: 22,
+                  backgroundColor: Colors.white,
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -4712,13 +4780,18 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
                           color: Colors.white.withValues(alpha: 0.25),
                         ),
                       ),
-                      child: Text(
-                        ThemeService.instance.appName.toUpperCase(),
-                        style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                          letterSpacing: 1.5,
+                      child: ListenableBuilder(
+                        listenable: ThemeService.instance,
+                        builder: (context, _) => Text(
+                          OrganizationBrandLogo.resolveAppName().toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.white,
+                            letterSpacing: 1.5,
+                          ),
                         ),
                       ),
                     ),

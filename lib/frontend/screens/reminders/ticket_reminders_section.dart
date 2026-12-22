@@ -58,11 +58,23 @@ class TicketRemindersSection extends StatefulWidget {
 
 class _TicketRemindersSectionState extends State<TicketRemindersSection> {
   late final Future<String> _tenantFuture;
+  String? _cachedTenantId;
+  Stream<Map<String, dynamic>?>? _subscriptionStream;
 
   @override
   void initState() {
     super.initState();
     _tenantFuture = ReminderService.instance.resolveTenantId();
+  }
+
+  Stream<Map<String, dynamic>?> _getSubscriptionStream(String tenantId) {
+    if (_cachedTenantId != tenantId || _subscriptionStream == null) {
+      _cachedTenantId = tenantId;
+      _subscriptionStream = FirestoreService.instance.streamTenantSubscription(
+        tenantId,
+      );
+    }
+    return _subscriptionStream!;
   }
 
   Widget _buildHeader({int linkedCount = 0, bool isLocked = false}) {
@@ -245,9 +257,7 @@ class _TicketRemindersSectionState extends State<TicketRemindersSection> {
           }
 
           return StreamBuilder<Map<String, dynamic>?>(
-            stream: FirestoreService.instance.streamTenantSubscription(
-              tenantId,
-            ),
+            stream: _getSubscriptionStream(tenantId),
             builder: (context, subSnap) {
               if (subSnap.connectionState == ConnectionState.waiting &&
                   !subSnap.hasData) {

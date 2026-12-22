@@ -73,10 +73,18 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
   String? _newCustomerError;
   String? _justRegisteredCustomerBanner;
 
-  // Step 3-4: Category & Subcategory
-  String _mainCategory = ReminderCategoryCatalog.categories.first.key;
-  String _subcategory =
-      ReminderCategoryCatalog.categories.first.subcategories.first;
+  // Step 3-4: Category & Subcategory (dynamic Firestore-backed)
+  String _mainCategory = '';
+  String _subcategory = '';
+  List<ReminderMainCategoryOption> _mainCategories = [];
+  List<ReminderSubcategoryOption> _subcategories = [];
+  String? _selectedMainCategoryId;
+  String? _selectedSubcategoryId;
+  bool _loadingMainCategories = true;
+  bool _loadingSubcategories = false;
+  bool _isSavingCategory = false;
+  bool _isSavingSubcategory = false;
+  String? _categoryLoadError;
 
   // Common Fields
   final _titleController = TextEditingController();
@@ -140,9 +148,43 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
   bool _isSaving = false;
   String? _draftReminderId;
 
-  ReminderCategoryMeta get _catMeta =>
-      ReminderCategoryCatalog.byKey(_mainCategory) ??
-      ReminderCategoryCatalog.categories.first;
+  bool get _isEditMode => widget.existingReminder != null;
+
+  ReminderMainCategoryOption? get _selectedMainCategoryOption {
+    final id = _selectedMainCategoryId;
+    if (id == null || id.isEmpty) return null;
+    for (final c in _mainCategories) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  String get _selectedMainCategoryName =>
+      _selectedMainCategoryOption?.name ?? '';
+
+  ReminderSubcategoryOption? get _selectedSubcategoryOption {
+    final id = _selectedSubcategoryId;
+    if (id == null || id.isEmpty) return null;
+    for (final s in _subcategories) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  String get _selectedSubcategoryName =>
+      _selectedSubcategoryOption?.name ?? _subcategory;
+
+  ReminderCategoryMeta get _catMeta {
+    final byKey = ReminderCategoryCatalog.byKey(_mainCategory);
+    if (byKey != null) return byKey;
+    final nameLower = _selectedMainCategoryName.trim().toLowerCase();
+    if (nameLower.isNotEmpty) {
+      for (final c in ReminderCategoryCatalog.categories) {
+        if (c.label.toLowerCase() == nameLower) return c;
+      }
+    }
+    return ReminderCategoryCatalog.categories.first;
+  }
 
   @override
   void initState() {
@@ -153,9 +195,6 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     if (ex != null) {
       _populateFromExisting(ex);
     } else {
-      _draftReminderId = ReminderService.instance.generateNewReminderId(
-        tenantId: widget.tenantId,
-      );
       final now = DateTime.now();
       _startDate = DateTime(now.year, now.month, now.day);
       _dueDate = DateTime(now.year + 1, now.month, now.day);
@@ -188,6 +227,14 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     }
     _mainCategory = tc.suggestedMainCategory;
     _subcategory = tc.suggestedSubcategory;
+    if (_selectedMainCategoryId == null || _selectedMainCategoryId!.isEmpty) {
+      _showSnack('Please select or add a Main Category.', isError: true);
+      return;
+    }
+    if (_selectedSubcategoryId == null || _selectedSubcategoryId!.isEmpty) {
+      _showSnack('Please select or add a Subcategory.', isError: true);
+      return;
+    }
     if (_catMeta.startDateRequired && _startDate == null) {
       final now = DateTime.now();
       _startDate = DateTime(now.year, now.month, now.day);
@@ -212,16 +259,6 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     if (tc.suggestedNotes.isNotEmpty) {
       _notesController.text = tc.suggestedNotes;
     }
-    if (tc.cleanAssignedEmployee.isNotEmpty ||
-        tc.assignedEngineerId.trim().isNotEmpty) {
-      _assignedStaff = StaffMemberOption(
-        id: tc.assignedEngineerId.trim(),
-        name: tc.cleanAssignedEmployee.isNotEmpty
-            ? tc.cleanAssignedEmployee
-            : tc.assignedEngineerId.trim(),
-        roleLabel: 'Assigned Staff',
-      );
-    }
     _autoSuggestTitle();
   }
 
@@ -236,9 +273,7 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
       customerType: ex.customerType,
     );
     _mainCategory = ex.mainCategory;
-    _subcategory = _catMeta.subcategories.contains(ex.subcategory)
-        ? ex.subcategory
-        : _catMeta.subcategories.first;
+    _subcategory = ex.subcategory;
     _titleController.text = ex.reminderTitle;
     _titleManuallyEdited = ex.reminderTitle.isNotEmpty;
     _itemNameController.text = ex.itemName;
@@ -371,10 +406,22 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
   }
 
   Future<void> _loadReferenceData() async {
+    final customersFuture = ReminderService.instance.fetchAllCustomers(
+      tenantId: widget.tenantId,
+    );
+    final barcodesFuture = ReminderService.instance.fetchBarcodeAssets(
+      tenantId: widget.tenantId,
+    );
+    final staffFuture = ReminderService.instance.fetchOrganizationStaff(
+      tenantId: widget.tenantId,
+    );
+    final mainCatsFuture = _loadMainCategories();
+
     final results = await Future.wait([
-      ReminderService.instance.fetchAllCustomers(tenantId: widget.tenantId),
-      ReminderService.instance.fetchBarcodeAssets(tenantId: widget.tenantId),
-      ReminderService.instance.fetchOrganizationStaff(tenantId: widget.tenantId),
+      customersFuture,
+      barcodesFuture,
+      staffFuture,
+      mainCatsFuture,
     ]);
     if (!mounted) return;
     final loadedCustomers = results[0] as List<ReminderCustomerOption>;
@@ -432,18 +479,22 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
           }
         }
       }
-      if (_assignedStaff != null) {
+      if (_isEditMode && _assignedStaff != null) {
         final staffId = _assignedStaff!.id.toLowerCase();
         final staffName = _assignedStaff!.name.toLowerCase();
+        StaffMemberOption? matchedStaff;
         for (final s in loadedStaff) {
           final idMatch = staffId.isNotEmpty && s.id.toLowerCase() == staffId;
           final nameMatch =
               staffName.isNotEmpty && s.name.toLowerCase() == staffName;
           if (idMatch || nameMatch) {
-            _assignedStaff = s;
+            matchedStaff = s;
             break;
           }
         }
+        _assignedStaff = matchedStaff;
+      } else if (!_isEditMode) {
+        _assignedStaff = null;
       }
     });
   }
@@ -459,20 +510,257 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     }
   }
 
-  void _onCategoryChanged(String newCatKey) {
-    final meta = ReminderCategoryCatalog.byKey(newCatKey);
-    if (meta == null) return;
+  Future<void> _loadMainCategories() async {
+    if (mounted) {
+      setState(() {
+        _loadingMainCategories = true;
+        _categoryLoadError = null;
+      });
+    }
+    try {
+      final cats = await ReminderService.instance.fetchMainCategories(
+        tenantId: widget.tenantId,
+      );
+      if (!mounted) return;
+
+      ReminderMainCategoryOption? matched;
+      final existing = widget.existingReminder;
+      if (existing != null) {
+        final targetId = existing.mainCategory.trim();
+        final targetLabel = existing.mainCategoryLabel.trim().toLowerCase();
+        for (final c in cats) {
+          if (c.id == targetId ||
+              (targetLabel.isNotEmpty &&
+                  c.name.toLowerCase() == targetLabel)) {
+            matched = c;
+            break;
+          }
+        }
+      } else if (_selectedMainCategoryId != null) {
+        for (final c in cats) {
+          if (c.id == _selectedMainCategoryId) {
+            matched = c;
+            break;
+          }
+        }
+      }
+      matched ??= cats.isNotEmpty ? cats.first : null;
+
+      setState(() {
+        _mainCategories = cats;
+        _loadingMainCategories = false;
+        _selectedMainCategoryId = matched?.id;
+        _mainCategory = matched?.id ?? '';
+      });
+
+      if (matched != null) {
+        await _loadSubcategoriesFor(
+          matched.id,
+          preselectName: existing?.subcategory,
+        );
+      } else {
+        setState(() {
+          _subcategories = [];
+          _selectedSubcategoryId = null;
+          _subcategory = '';
+          _loadingSubcategories = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingMainCategories = false;
+        _categoryLoadError = ReminderService.formatErrorMessage(
+          e,
+          fallback: 'Failed to load categories.',
+        );
+      });
+    }
+  }
+
+  Future<void> _loadSubcategoriesFor(
+    String mainCategoryId, {
+    String? preselectName,
+  }) async {
+    final trimmedParentId = mainCategoryId.trim();
+    if (trimmedParentId.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _subcategories = [];
+          _selectedSubcategoryId = null;
+          _subcategory = '';
+          _loadingSubcategories = false;
+        });
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _loadingSubcategories = true;
+        _subcategories = [];
+        _selectedSubcategoryId = null;
+        _subcategory = '';
+      });
+    }
+
+    try {
+      final subs = await ReminderService.instance.fetchSubcategories(
+        mainCategoryId: trimmedParentId,
+        tenantId: widget.tenantId,
+      );
+      if (!mounted) return;
+
+      ReminderSubcategoryOption? matched;
+      if (preselectName != null && preselectName.trim().isNotEmpty) {
+        final target = preselectName.trim().toLowerCase();
+        for (final s in subs) {
+          if (s.id == preselectName.trim() ||
+              s.name.toLowerCase() == target) {
+            matched = s;
+            break;
+          }
+        }
+      }
+      matched ??= subs.isNotEmpty ? subs.first : null;
+
+      setState(() {
+        _subcategories = subs;
+        _loadingSubcategories = false;
+        _selectedSubcategoryId = matched?.id;
+        _subcategory = matched?.name ?? '';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingSubcategories = false);
+      _showSnack(
+        ReminderService.formatErrorMessage(
+          e,
+          fallback: 'Failed to load subcategories.',
+        ),
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _onCategoryChanged(String newCatId) async {
+    ReminderMainCategoryOption? chosen;
+    for (final c in _mainCategories) {
+      if (c.id == newCatId) {
+        chosen = c;
+        break;
+      }
+    }
+    if (chosen == null) return;
+
+    final matchedMeta = ReminderCategoryCatalog.byKey(newCatId) ??
+        ReminderCategoryCatalog.categories.cast<ReminderCategoryMeta?>().firstWhere(
+          (m) => m!.label.toLowerCase() == chosen!.name.toLowerCase(),
+          orElse: () => null,
+        );
+
     setState(() {
-      _mainCategory = newCatKey;
-      _subcategory = meta.subcategories.first;
-      if (!meta.supportsBarcodeLink) {
+      _selectedMainCategoryId = chosen!.id;
+      _mainCategory = chosen.id;
+      if (matchedMeta != null && !matchedMeta.supportsBarcodeLink) {
         _linkedBarcode = null;
       }
-      if (meta.startDateRequired && _startDate == null) {
+      if (matchedMeta != null &&
+          matchedMeta.startDateRequired &&
+          _startDate == null) {
         final now = DateTime.now();
         _startDate = DateTime(now.year, now.month, now.day);
       }
     });
+
+    await _loadSubcategoriesFor(chosen.id);
+  }
+
+  Future<void> _showAddMainCategoryDialog() async {
+    if (_isSavingCategory) return;
+    setState(() => _isSavingCategory = true);
+
+    final created = await showDialog<ReminderMainCategoryOption>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _AddCategoryItemDialog<ReminderMainCategoryOption>(
+        title: 'Add Main Category',
+        labelText: 'Main Category Name *',
+        hintText: 'e.g., AMC Renewal, Software License',
+        emptyError: 'Please enter a category name',
+        existingNames: _mainCategories.map((c) => c.name).toList(),
+        duplicateError: 'This Main Category already exists',
+        fallbackError: 'Unable to save Main Category.',
+        onSave: (name) => ReminderService.instance.addMainCategory(
+          name: name,
+          tenantId: widget.tenantId,
+        ),
+      ),
+    );
+
+    if (mounted) {
+      setState(() => _isSavingCategory = false);
+    }
+
+    if (created != null && mounted) {
+      setState(() {
+        _mainCategories = [..._mainCategories, created];
+        _selectedMainCategoryId = created.id;
+        _mainCategory = created.id;
+        _subcategories = [];
+        _selectedSubcategoryId = null;
+        _subcategory = '';
+      });
+      _showSnack('Main Category "${created.name}" added');
+      await _loadSubcategoriesFor(created.id);
+    }
+  }
+
+  Future<void> _showAddSubcategoryDialog() async {
+    if (_isSavingSubcategory) return;
+    final parent = _selectedMainCategoryOption;
+    if (parent == null) {
+      _showSnack(
+        'Please select or add a Main Category first.',
+        isError: true,
+      );
+      return;
+    }
+
+    setState(() => _isSavingSubcategory = true);
+
+    final created = await showDialog<ReminderSubcategoryOption>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _AddCategoryItemDialog<ReminderSubcategoryOption>(
+        title: 'Add Subcategory',
+        subtitle: 'Main Category: ${parent.name}',
+        labelText: 'Subcategory Name *',
+        hintText: 'e.g., Antivirus License, CCTV AMC',
+        emptyError: 'Please enter a subcategory name',
+        existingNames: _subcategories.map((s) => s.name).toList(),
+        duplicateError: 'This Subcategory already exists',
+        fallbackError: 'Unable to save Subcategory.',
+        onSave: (name) => ReminderService.instance.addSubcategory(
+          mainCategoryId: parent.id,
+          name: name,
+          tenantId: widget.tenantId,
+        ),
+      ),
+    );
+
+    if (mounted) {
+      setState(() => _isSavingSubcategory = false);
+    }
+
+    if (created != null && mounted) {
+      setState(() {
+        _subcategories = [..._subcategories, created];
+        _selectedSubcategoryId = created.id;
+        _subcategory = created.name;
+      });
+      _showSnack('Subcategory "${created.name}" added');
+    }
   }
 
   Future<void> _pickCustomer() async {
@@ -932,6 +1220,14 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
         return;
       }
     }
+    if (_selectedMainCategoryId == null || _selectedMainCategoryId!.isEmpty) {
+      _showSnack('Please select or add a Main Category.', isError: true);
+      return;
+    }
+    if (_selectedSubcategoryId == null || _selectedSubcategoryId!.isEmpty) {
+      _showSnack('Please select or add a Subcategory.', isError: true);
+      return;
+    }
     if (_catMeta.startDateRequired && _startDate == null) {
       _showSnack(
         'Please select ${_catMeta.startDateLabel.replaceAll('*', '').trim()}.',
@@ -991,7 +1287,7 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
         }
       }
 
-      await ReminderService.instance.saveReminder(
+      final savedId = await ReminderService.instance.saveReminder(
         reminderId: widget.existingReminder?.id,
         clientReminderId: widget.existingReminder == null
             ? _draftReminderId
@@ -1003,8 +1299,9 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
         customerName: customerToSave.name,
         customerPhone: customerToSave.phone,
         customerEmail: customerToSave.email,
-        mainCategory: _mainCategory,
-        subcategory: _subcategory,
+        mainCategory: _selectedMainCategoryId ?? _mainCategory,
+        mainCategoryLabel: _selectedMainCategoryName,
+        subcategory: _selectedSubcategoryName,
         itemName: _itemNameController.text.trim(),
         referenceId: _mainCategory == 'software_renewal'
             ? (widget.ticketContext?.ticketId.trim() ?? '')
@@ -1020,18 +1317,42 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
         reminderSchedules: _schedules,
         inAppChannel: _inAppChannel,
         emailChannel: _emailChannel,
-        assignedStaffId: _assignedStaff?.id ?? '',
-        assignedStaffName: _assignedStaff?.name ?? '',
+        assignedStaffId: _isEditMode ? (_assignedStaff?.id ?? '') : '',
+        assignedStaffName: _isEditMode ? (_assignedStaff?.name ?? '') : '',
         notes: _notesController.text.trim(),
         attachments: _attachments,
       );
+      if (widget.existingReminder == null && savedId.isNotEmpty) {
+        _draftReminderId = savedId;
+      }
+
+      String snackMessage = widget.existingReminder != null
+          ? 'Reminder updated successfully'
+          : 'Reminder created & scheduled successfully';
+
+      if (_isEditMode && _assignedStaff != null) {
+        final staffId = _assignedStaff!.id.trim();
+        final staffName = _assignedStaff!.name.trim();
+        if (staffId.isEmpty || staffName.isEmpty) {
+          throw const ReminderOperationException(
+            'Selected Engineer must have a valid ID and name.',
+          );
+        }
+        final targetReminderId =
+            savedId.isNotEmpty ? savedId : widget.existingReminder!.id;
+        final assignResult =
+            await ReminderService.instance.assignEngineerAndSyncTicket(
+          reminderId: targetReminderId,
+          staffId: staffId,
+          staffName: staffName,
+          tenantId: widget.tenantId,
+        );
+        snackMessage =
+            'Assigned to ${assignResult.staffName} · Ticket ${assignResult.ticketId} ${assignResult.createdNew ? 'created' : 'updated'}';
+      }
 
       if (!mounted) return;
-      _showSnack(
-        widget.existingReminder != null
-            ? 'Reminder updated successfully'
-            : 'Reminder created & scheduled successfully',
-      );
+      _showSnack(snackMessage);
       Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
@@ -1390,55 +1711,188 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
               ),
               const SizedBox(height: 16),
 
-              // 3 & 4. Main Category & Subcategory
+              // 3, 4 & 5. Combined Reminder Details (Category, Subcategory & Category Fields)
               _SectionCard(
-                stepLabel: '2. Category & Subcategory',
+                stepLabel: 'Reminder Details',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: _mainCategory,
-                      isExpanded: true,
-                      decoration: _deco('Main Category *', primaryColor),
-                      items: ReminderCategoryCatalog.categories
-                          .map(
-                            (c) => DropdownMenuItem<String>(
-                              value: c.key,
-                              child: Row(
-                                children: [
-                                  Icon(c.icon, size: 18, color: c.color),
-                                  const SizedBox(width: 8),
-                                  Flexible(
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            key: ValueKey(
+                              'main_cat_${_selectedMainCategoryId ?? ''}_${_mainCategories.length}',
+                            ),
+                            initialValue:
+                                _mainCategories.any(
+                                  (c) => c.id == _selectedMainCategoryId,
+                                )
+                                ? _selectedMainCategoryId
+                                : null,
+                            isExpanded: true,
+                            decoration: _deco(
+                              'Main Category *',
+                              primaryColor,
+                              hint: _loadingMainCategories
+                                  ? 'Loading categories...'
+                                  : (_mainCategories.isEmpty
+                                        ? 'Tap + Add to create category'
+                                        : 'Select Main Category'),
+                            ),
+                            items: _mainCategories
+                                .map(
+                                  (c) => DropdownMenuItem<String>(
+                                    value: c.id,
                                     child: Text(
-                                      c.label,
+                                      c.name,
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                ],
+                                )
+                                .toList(),
+                            validator: (val) => (val == null || val.isEmpty)
+                                ? 'Please select a Main Category'
+                                : null,
+                            onChanged: _loadingMainCategories
+                                ? null
+                                : (val) {
+                                    if (val != null) _onCategoryChanged(val);
+                                  },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 48,
+                          child: OutlinedButton.icon(
+                            onPressed: _isSavingCategory
+                                ? null
+                                : _showAddMainCategoryDialog,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text(
+                              'Add',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: primaryColor,
+                              side: BorderSide(
+                                color: primaryColor.withValues(alpha: 0.45),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) _onCategoryChanged(val);
-                      },
+                          ),
+                        ),
+                      ],
                     ),
+                    if (_categoryLoadError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _categoryLoadError!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFFDC2626),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: _subcategory,
-                      isExpanded: true,
-                      decoration: _deco('Subcategory *', primaryColor),
-                      items: _catMeta.subcategories
-                          .map(
-                            (sub) => DropdownMenuItem<String>(
-                              value: sub,
-                              child: Text(sub, overflow: TextOverflow.ellipsis),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            key: ValueKey(
+                              'sub_cat_${_selectedMainCategoryId ?? ''}_${_selectedSubcategoryId ?? ''}_${_subcategories.length}',
                             ),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) setState(() => _subcategory = val);
-                      },
+                            initialValue:
+                                _subcategories.any(
+                                  (s) => s.id == _selectedSubcategoryId,
+                                )
+                                ? _selectedSubcategoryId
+                                : null,
+                            isExpanded: true,
+                            decoration: _deco(
+                              'Subcategory *',
+                              primaryColor,
+                              hint: _loadingSubcategories
+                                  ? 'Loading subcategories...'
+                                  : (_selectedMainCategoryId == null
+                                        ? 'Select Main Category first'
+                                        : (_subcategories.isEmpty
+                                              ? 'Tap + Add to create subcategory'
+                                              : 'Select Subcategory')),
+                            ),
+                            items: _subcategories
+                                .map(
+                                  (sub) => DropdownMenuItem<String>(
+                                    value: sub.id,
+                                    child: Text(
+                                      sub.name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            validator: (val) => (val == null || val.isEmpty)
+                                ? 'Please select a Subcategory'
+                                : null,
+                            onChanged:
+                                (_loadingSubcategories ||
+                                    _selectedMainCategoryId == null)
+                                ? null
+                                : (val) {
+                                    if (val == null) return;
+                                    ReminderSubcategoryOption? chosen;
+                                    for (final s in _subcategories) {
+                                      if (s.id == val) {
+                                        chosen = s;
+                                        break;
+                                      }
+                                    }
+                                    if (chosen != null) {
+                                      setState(() {
+                                        _selectedSubcategoryId = chosen!.id;
+                                        _subcategory = chosen.name;
+                                      });
+                                    }
+                                  },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 48,
+                          child: OutlinedButton.icon(
+                            onPressed:
+                                (_isSavingSubcategory ||
+                                    _selectedMainCategoryId == null)
+                                ? null
+                                : _showAddSubcategoryDialog,
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text(
+                              'Add',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: primaryColor,
+                              side: BorderSide(
+                                color: primaryColor.withValues(alpha: 0.45),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (_catMeta.supportsBarcodeLink) ...[
                       const SizedBox(height: 12),
@@ -1510,17 +1964,7 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
                         ),
                       ),
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // 5. Category-Specific Fields + Common Item Fields
-              _SectionCard(
-                stepLabel: '3. ${_catMeta.label} Details',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                    const SizedBox(height: 12),
                     TextFormField(
                       controller: _itemNameController,
                       decoration: _deco(_catMeta.itemNameLabel, primaryColor),
@@ -1761,16 +2205,22 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
-                      initialValue:
-                          _staff.any((s) => s.id == _assignedStaff?.id)
-                              ? _assignedStaff?.id
-                              : null,
+                      key: ValueKey(
+                        'staff_${_isEditMode}_${_assignedStaff?.id ?? ''}_${_staff.length}',
+                      ),
+                      initialValue: _isEditMode &&
+                              _staff.any((s) => s.id == _assignedStaff?.id)
+                          ? _assignedStaff?.id
+                          : null,
                       isExpanded: true,
                       decoration: _deco(
                         _loadingStaff
                             ? 'Loading staff...'
                             : 'Assigned Engineer / Responsible Staff (optional)',
                         primaryColor,
+                        hint: _isEditMode
+                            ? 'Select an Engineer / Staff'
+                            : 'Engineer can be assigned after creation in Edit mode',
                       ),
                       items: [
                         const DropdownMenuItem<String>(
@@ -1787,13 +2237,15 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
                           ),
                         ),
                       ],
-                      onChanged: (id) {
-                        setState(() {
-                          _assignedStaff = id == null
-                              ? null
-                              : _staff.firstWhere((s) => s.id == id);
-                        });
-                      },
+                      onChanged: _isEditMode
+                          ? (id) {
+                              setState(() {
+                                _assignedStaff = id == null
+                                    ? null
+                                    : _staff.firstWhere((s) => s.id == id);
+                              });
+                            }
+                          : null,
                     ),
                   ],
                 ),
@@ -3142,6 +3594,155 @@ class _BarcodeAssetPickerSheetState extends State<_BarcodeAssetPickerSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AddCategoryItemDialog<T> extends StatefulWidget {
+  final String title;
+  final String? subtitle;
+  final String labelText;
+  final String hintText;
+  final String emptyError;
+  final List<String> existingNames;
+  final String duplicateError;
+  final String fallbackError;
+  final Future<T> Function(String name) onSave;
+
+  const _AddCategoryItemDialog({
+    required this.title,
+    this.subtitle,
+    required this.labelText,
+    required this.hintText,
+    required this.emptyError,
+    required this.existingNames,
+    required this.duplicateError,
+    required this.fallbackError,
+    required this.onSave,
+  });
+
+  @override
+  State<_AddCategoryItemDialog<T>> createState() =>
+      _AddCategoryItemDialogState<T>();
+}
+
+class _AddCategoryItemDialogState<T> extends State<_AddCategoryItemDialog<T>> {
+  final _ctrl = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+      ),
+      title: Text(
+        widget.title,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+      ),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+              Text(
+                widget.subtitle!,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF475569),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TextFormField(
+              controller: _ctrl,
+              autofocus: true,
+              enabled: !_saving,
+              textCapitalization: TextCapitalization.words,
+              decoration: InputDecoration(
+                labelText: widget.labelText,
+                hintText: widget.hintText,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              validator: (v) {
+                final trimmed = (v ?? '').trim();
+                if (trimmed.isEmpty) {
+                  return widget.emptyError;
+                }
+                final dup = widget.existingNames.any(
+                  (n) => n.trim().toLowerCase() == trimmed.toLowerCase(),
+                );
+                if (dup) {
+                  return widget.duplicateError;
+                }
+                return null;
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFFDC2626),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  if (!(_formKey.currentState?.validate() ?? false)) return;
+                  setState(() {
+                    _saving = true;
+                    _error = null;
+                  });
+                  try {
+                    final nav = Navigator.of(context);
+                    final added = await widget.onSave(_ctrl.text.trim());
+                    if (mounted) nav.pop(added);
+                  } catch (e) {
+                    if (!mounted) return;
+                    setState(() {
+                      _saving = false;
+                      _error = ReminderService.formatErrorMessage(
+                        e,
+                        fallback: widget.fallbackError,
+                      );
+                    });
+                  }
+                },
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Save'),
+        ),
+      ],
     );
   }
 }

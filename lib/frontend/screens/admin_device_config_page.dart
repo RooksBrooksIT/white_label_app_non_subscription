@@ -312,13 +312,15 @@ class _AdminDeviceConfigurationPageState
   void _showDeviceOptions(String deviceType, String description) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (context) {
-        return Container(
-          padding: const EdgeInsets.all(24),
-          child: Column(
+        return SingleChildScrollView(
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
@@ -458,6 +460,7 @@ class _AdminDeviceConfigurationPageState
                 ],
               ),
             ],
+          ),
           ),
         );
       },
@@ -1230,17 +1233,19 @@ class _AdminDeviceConfigurationPageState
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     const SizedBox(height: 3),
-                                    Text(
-                                      desc,
-                                      style: GoogleFonts.inter(
-                                        color: const Color(0xFF64748B),
-                                        fontSize: 11.5,
+                                    Flexible(
+                                      child: Text(
+                                        desc,
+                                        style: GoogleFonts.inter(
+                                          color: const Color(0xFF64748B),
+                                          fontSize: 11.5,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      textAlign: TextAlign.center,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    const Spacer(),
+                                    const SizedBox(height: 6),
                                     Container(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,

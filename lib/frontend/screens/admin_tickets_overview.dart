@@ -253,9 +253,41 @@ bool isCurrentActiveTicket(Map<String, dynamic> data) {
   return _TicketStatusFlags.fromData(data).isCurrentActive;
 }
 
+/// Safely extracts a ticket's creation [DateTime] for chronological sorting.
+/// Returns `null` if missing or invalid so sorting never throws.
+DateTime? extractTicketCreatedAt(Map<String, dynamic> data) {
+  const keys = [
+    'createdAt',
+    'timestamp',
+    'created_at',
+    'createdDate',
+    'bookingDate',
+    'date',
+    'updatedAt',
+  ];
+  for (final key in keys) {
+    final raw = data[key];
+    if (raw == null) continue;
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) {
+      return raw > 1000000000000
+          ? DateTime.fromMillisecondsSinceEpoch(raw)
+          : DateTime.fromMillisecondsSinceEpoch(raw * 1000);
+    }
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty || trimmed.toLowerCase() == 'n/a') continue;
+      final parsed = DateTime.tryParse(trimmed);
+      if (parsed != null) return parsed;
+    }
+  }
+  return null;
+}
+
 /// Comparator that orders current/active tickets first, then terminal tickets
-/// (Completed / Delivered / Cancelled), preserving descending ticket ID order
-/// within each group.
+/// (Completed / Delivered / Cancelled), sorting newest-created first within
+/// each group and falling back to descending ticket ID when dates match/missing.
 int compareTicketsCurrentFirst(
   Map<String, dynamic> dataA,
   String docIdA,
@@ -266,6 +298,19 @@ int compareTicketsCurrentFirst(
   final rankB = isCurrentActiveTicket(dataB) ? 0 : 1;
   if (rankA != rankB) {
     return rankA.compareTo(rankB);
+  }
+
+  final tsA = extractTicketCreatedAt(dataA);
+  final tsB = extractTicketCreatedAt(dataB);
+  if (tsA != null && tsB != null) {
+    final tsCmp = tsB.compareTo(tsA);
+    if (tsCmp != 0) {
+      return tsCmp;
+    }
+  } else if (tsA != null && tsB == null) {
+    return -1;
+  } else if (tsA == null && tsB != null) {
+    return 1;
   }
 
   final keyA =
@@ -317,12 +362,14 @@ class AdminPage_CusDetails extends StatefulWidget {
   final customer_var.Customer? newCustomer;
   final String? searchQuery;
   final String? initialTicketId;
+  final bool completedOnlyMode;
   const AdminPage_CusDetails({
     super.key,
     this.newCustomer,
     required String statusFilter,
     this.searchQuery,
     this.initialTicketId,
+    this.completedOnlyMode = false,
   });
 
   @override
@@ -341,7 +388,6 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
   String ticketTypeFilter = 'All'; // 'All', 'Service', 'Product'
   int _currentPage = 1;
   bool _activeExpanded = true;
-  bool _completedExpanded = false;
   bool _hasAutoOpenedNotificationTicket = false;
 
   @override
@@ -477,7 +523,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
-      body: Column(
+      body: StreamBuilder<List<DocumentSnapshot>>(
+        stream: _ticketsStream,
+        builder: (context, snapshot) {
+          final docs = snapshot.data ?? const <DocumentSnapshot>[];
+          return Column(
         children: [
           // Full-width white top header + search/filters + ticket-type tabs
           Container(
@@ -506,10 +556,12 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            'All Tickets',
-                            style: TextStyle(
+                            widget.completedOnlyMode
+                                ? 'Complete Tickets'
+                                : 'All Tickets',
+                            style: const TextStyle(
                               color: Color(0xFF0F172A),
                               fontWeight: FontWeight.w800,
                               fontSize: 22,
@@ -519,8 +571,9 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
+                        if (!widget.completedOnlyMode) ...[
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
                           onPressed: () {
                             Navigator.push(
                               context,
@@ -564,12 +617,13 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 10),
                     _buildSearchBar(screenWidth, getProportionalSize),
                     const SizedBox(height: 10),
-                    _buildTicketTypeSegmentedControl(),
+                    _buildTicketTypeSegmentedControl(docs),
                   ],
                 ),
               ),
@@ -580,6 +634,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
             child: SafeArea(
               top: false,
               child: _buildCustomerStreamBuilder(
+                snapshot,
                 screenWidth,
                 screenHeight,
                 getProportionalSize,
@@ -587,16 +642,36 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
             ),
           ),
         ],
+      );
+        },
       ),
     );
   }
 
-  Widget _buildTicketTypeSegmentedControl() {
+  Widget _buildTicketTypeSegmentedControl(List<DocumentSnapshot> docs) {
     final primaryColor = Theme.of(context).primaryColor;
+    var allCount = 0;
+    var serviceCount = 0;
+    var productCount = 0;
+    for (final doc in docs) {
+      final data = doc.data() as Map<String, dynamic>?;
+      if (data == null) continue;
+      final isComp = _TicketStatusFlags.fromData(data).isCompleted;
+      if (widget.completedOnlyMode && !isComp) continue;
+      if (!widget.completedOnlyMode && isComp) continue;
+      allCount++;
+      if (matchesTicketCategoryFilter(data, doc.id, 'Service')) {
+        serviceCount++;
+      }
+      if (matchesTicketCategoryFilter(data, doc.id, 'Product')) {
+        productCount++;
+      }
+    }
+
     final options = [
-      {'label': 'All types', 'value': 'All'},
-      {'label': 'Service', 'value': 'Service'},
-      {'label': 'Product', 'value': 'Product'},
+      {'label': 'All Tickets', 'value': 'All', 'count': allCount},
+      {'label': 'Service', 'value': 'Service', 'count': serviceCount},
+      {'label': 'Product', 'value': 'Product', 'count': productCount},
     ];
 
     return Container(
@@ -608,8 +683,9 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
       ),
       child: Row(
         children: options.map((opt) {
-          final val = opt['value']!;
-          final label = opt['label']!;
+          final val = opt['value'] as String;
+          final label = opt['label'] as String;
+          final count = opt['count'] as int;
           final isSelected = ticketTypeFilter == val;
 
           return Expanded(
@@ -625,23 +701,55 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
               },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
-                padding: const EdgeInsets.symmetric(vertical: 9),
+                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
                 decoration: BoxDecoration(
                   color: isSelected ? primaryColor : Colors.transparent,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 alignment: Alignment.center,
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                    color: isSelected
-                        ? Colors.white
-                        : const Color(0xFF334155),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                          color: isSelected
+                              ? Colors.white
+                              : const Color(0xFF334155),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? Colors.white.withValues(alpha: 0.22)
+                              : const Color(0xFFE2E8F0),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '$count',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: isSelected
+                                ? Colors.white
+                                : const Color(0xFF334155),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
@@ -960,9 +1068,6 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           setState(() {
                             selectedFilter = opt;
                             _currentPage = 1;
-                            if (opt == 'Completed') {
-                              _completedExpanded = true;
-                            }
                           });
                           if (_listScrollController.hasClients) {
                             _listScrollController.jumpTo(0);
@@ -1003,26 +1108,24 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
   }
 
   Widget _buildCustomerStreamBuilder(
+    AsyncSnapshot<List<DocumentSnapshot>> snapshot,
     double screenWidth,
     double screenHeight,
     double Function(double) getProportionalSize,
   ) {
-    return StreamBuilder<List<DocumentSnapshot>>(
-      stream: _ticketsStream,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
-          return Center(
-            child: CircularProgressIndicator(
-              color: Theme.of(context).primaryColor,
-            ),
-          );
-        }
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
-        }
+    if (snapshot.connectionState == ConnectionState.waiting &&
+        !snapshot.hasData) {
+      return Center(
+        child: CircularProgressIndicator(
+          color: Theme.of(context).primaryColor,
+        ),
+      );
+    }
+    if (snapshot.hasError) {
+      return Center(child: Text('Error: ${snapshot.error}'));
+    }
 
-        List<DocumentSnapshot> docs = snapshot.data ?? [];
+    List<DocumentSnapshot> docs = snapshot.data ?? [];
 
         List<DocumentSnapshot> filteredDocs = docs.where((doc) {
           final data = doc.data() as Map<String, dynamic>?;
@@ -1151,92 +1254,26 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
           }
         }
 
-        final totalActiveCount = activeDocs.length;
+        final List<DocumentSnapshot> visibleDocs = widget.completedOnlyMode
+            ? completedDocs
+            : activeDocs;
+        final totalVisibleCount = visibleDocs.length;
         final pagination = computeTicketPagination(
-          totalCount: totalActiveCount,
+          totalCount: totalVisibleCount,
           requestedPage: _currentPage,
           pageSize: _pageSize,
         );
-        final pagedActiveDocs = totalActiveCount > 0
-            ? activeDocs.sublist(pagination.startIndex, pagination.endIndex)
+        final pagedVisibleDocs = totalVisibleCount > 0
+            ? visibleDocs.sublist(pagination.startIndex, pagination.endIndex)
             : const <DocumentSnapshot>[];
-        final showCompletedExpanded =
-            _completedExpanded ||
-            (selectedFilter.toLowerCase().trim() == 'completed' &&
-                completedDocs.isNotEmpty);
 
-        return ListView(
-          controller: _listScrollController,
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-          physics: const BouncingScrollPhysics(),
-          children: [
-            _buildSectionHeader(
-              title: 'Active tickets',
-              count: totalActiveCount,
-              isExpanded: _activeExpanded,
-              onTap: () => setState(() => _activeExpanded = !_activeExpanded),
-            ),
-            if (_activeExpanded) ...[
-              const SizedBox(height: 10),
-              if (pagedActiveDocs.isEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 16,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: const Text(
-                    'No active tickets match the current filter.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Color(0xFF64748B),
-                      fontWeight: FontWeight.w500,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                )
-              else
-                ...List.generate(pagedActiveDocs.length, (index) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _buildTicketCardFromDoc(
-                      pagedActiveDocs[index],
-                      pagination.startIndex + index + 1,
-                      screenWidth,
-                      screenHeight,
-                      getProportionalSize,
-                    ),
-                  );
-                }),
-              if (totalActiveCount > 0) ...[
-                const SizedBox(height: 4),
-                _buildPaginationBar(
-                  currentPage: pagination.currentPage,
-                  totalPages: pagination.totalPages,
-                  startIndex: pagination.startIndex,
-                  endIndex: pagination.endIndex,
-                  totalCount: totalActiveCount,
-                ),
-              ],
-            ],
-            const SizedBox(height: 14),
-            const Divider(height: 1, color: Color(0xFFE2E8F0)),
-            const SizedBox(height: 12),
-            _buildSectionHeader(
-              title: 'Completed tickets',
-              count: completedDocs.length,
-              isExpanded: showCompletedExpanded,
-              onTap: () => setState(() {
-                _completedExpanded = !showCompletedExpanded;
-              }),
-            ),
-            if (showCompletedExpanded) ...[
-              const SizedBox(height: 10),
-              if (completedDocs.isEmpty)
+        if (widget.completedOnlyMode) {
+          return ListView(
+            controller: _listScrollController,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            physics: const BouncingScrollPhysics(),
+            children: [
+              if (pagedVisibleDocs.isEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -1258,28 +1295,99 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                   ),
                 )
               else
-                ...List.generate(completedDocs.length, (index) {
+                ...List.generate(pagedVisibleDocs.length, (index) {
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _buildTicketCardFromDoc(
-                      completedDocs[index],
-                      index + 1,
+                      pagedVisibleDocs[index],
+                      pagination.startIndex + index + 1,
                       screenWidth,
                       screenHeight,
                       getProportionalSize,
                     ),
                   );
                 }),
+              if (totalVisibleCount > 0) ...[
+                const SizedBox(height: 4),
+                _buildPaginationBar(
+                  currentPage: pagination.currentPage,
+                  totalPages: pagination.totalPages,
+                  startIndex: pagination.startIndex,
+                  endIndex: pagination.endIndex,
+                  totalCount: totalVisibleCount,
+                ),
+              ],
+            ],
+          );
+        }
+
+        return ListView(
+          controller: _listScrollController,
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+          physics: const BouncingScrollPhysics(),
+          children: [
+            _buildSectionHeader(
+              title: 'Active tickets',
+              count: totalVisibleCount,
+              showCount: false,
+              isExpanded: _activeExpanded,
+              onTap: () => setState(() => _activeExpanded = !_activeExpanded),
+            ),
+            if (_activeExpanded) ...[
+              const SizedBox(height: 10),
+              if (pagedVisibleDocs.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Text(
+                    'No active tickets match the current filter.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w500,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else
+                ...List.generate(pagedVisibleDocs.length, (index) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildTicketCardFromDoc(
+                      pagedVisibleDocs[index],
+                      pagination.startIndex + index + 1,
+                      screenWidth,
+                      screenHeight,
+                      getProportionalSize,
+                    ),
+                  );
+                }),
+              if (totalVisibleCount > 0) ...[
+                const SizedBox(height: 4),
+                _buildPaginationBar(
+                  currentPage: pagination.currentPage,
+                  totalPages: pagination.totalPages,
+                  startIndex: pagination.startIndex,
+                  endIndex: pagination.endIndex,
+                  totalCount: totalVisibleCount,
+                ),
+              ],
             ],
           ],
         );
-      },
-    );
   }
 
   Widget _buildSectionHeader({
     required String title,
     required int count,
+    bool showCount = true,
     required bool isExpanded,
     required VoidCallback onTap,
   }) {
@@ -1299,23 +1407,25 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                 letterSpacing: -0.2,
               ),
             ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Text(
-                '$count',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF475569),
+            if (showCount) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Text(
+                  '$count',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF475569),
+                  ),
                 ),
               ),
-            ),
+            ],
             const Spacer(),
             Icon(
               isExpanded
@@ -2070,6 +2180,11 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     String visitNotes = '',
   }) {
     final dt = customer.timestamp.toDate();
+    final ticketEntryStream = FirestoreService.instance
+        .collection('Admin_ticket_entry')
+        .doc(customer.bookingId)
+        .snapshots()
+        .asBroadcastStream();
     final dateString = DateFormat('dd MMM yyyy').format(dt);
     final timeString = DateFormat('hh:mm a').format(dt);
     final displayStatus = isCanceled
@@ -2698,10 +2813,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                           child: Column(
                             children: [
                               StreamBuilder<DocumentSnapshot>(
-                                stream: FirestoreService.instance
-                                    .collection('Admin_ticket_entry')
-                                    .doc(customer.bookingId)
-                                    .snapshots(),
+                                stream: ticketEntryStream,
                                 builder: (context, snapshot) {
                                   String paymentType = 'N/A';
                                   if (snapshot.hasData &&
@@ -2815,10 +2927,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
 
                         // Main Action Buttons Bar
                         StreamBuilder<DocumentSnapshot>(
-                          stream: FirestoreService.instance
-                              .collection('Admin_ticket_entry')
-                              .doc(customer.bookingId)
-                              .snapshots(),
+                          stream: ticketEntryStream,
                           builder: (context, snapshot) {
                             final ticketData =
                                 snapshot.data?.data()
