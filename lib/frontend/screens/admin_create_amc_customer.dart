@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
@@ -21,6 +24,9 @@ class _AMCCreatePageState extends State<AMCCreatePage>
   final TextEditingController _searchController = TextEditingController();
   List<Map<String, dynamic>> _customers = [];
   List<Map<String, dynamic>> _filteredCustomers = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+      _customersSubscription;
+  String _tenantId = '';
   int _currentPage = 1;
   static const int _pageSize = 10;
 
@@ -62,11 +68,15 @@ class _AMCCreatePageState extends State<AMCCreatePage>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _fetchCustomers();
+    _tenantId = _sanitizeTenant(ThemeService.instance.databaseName);
+    ThemeService.instance.addListener(_onTenantChanged);
+    _initTenantAndCustomers();
   }
 
   @override
   void dispose() {
+    ThemeService.instance.removeListener(_onTenantChanged);
+    _customersSubscription?.cancel();
     _tabController.dispose();
     _usernameController.dispose();
     _emailController.dispose();
@@ -77,16 +87,94 @@ class _AMCCreatePageState extends State<AMCCreatePage>
     super.dispose();
   }
 
+  String _sanitizeTenant(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || trimmed == 'global_user_directory') {
+      return '';
+    }
+    return trimmed;
+  }
+
+  String _currentTenantId() {
+    final themeTenant = _sanitizeTenant(ThemeService.instance.databaseName);
+    if (themeTenant.isNotEmpty) return themeTenant;
+    return _sanitizeTenant(_tenantId);
+  }
+
+  Future<String> _resolveTenantId() async {
+    final direct = _currentTenantId();
+    if (direct.isNotEmpty) return direct;
+    final prefs = await SharedPreferences.getInstance();
+    final stored = _sanitizeTenant(
+      prefs.getString(AuthStateService.kTenantId) ??
+          prefs.getString(AuthStateService.kAdminOrgCollection) ??
+          prefs.getString(AuthStateService.kDatabaseName) ??
+          '',
+    );
+    if (mounted && stored.isNotEmpty && stored != _tenantId) {
+      setState(() {
+        _tenantId = stored;
+      });
+    }
+    return stored;
+  }
+
+  Future<void> _initTenantAndCustomers() async {
+    final resolved = await _resolveTenantId();
+    if (!mounted) return;
+    if (resolved != _tenantId) {
+      setState(() {
+        _tenantId = resolved;
+      });
+    }
+    _fetchCustomers();
+  }
+
+  void _onTenantChanged() {
+    final nextTenant = _sanitizeTenant(ThemeService.instance.databaseName);
+    if (nextTenant != _tenantId) {
+      if (!mounted) return;
+      setState(() {
+        _tenantId = nextTenant;
+        _customers = [];
+        _filteredCustomers = [];
+        _currentPage = 1;
+      });
+      _fetchCustomers();
+    }
+  }
+
   Future<void> _fetchCustomers() async {
-    FirestoreService.instance.collection('AMC_user').snapshots().listen((
-      snapshot,
-    ) {
+    _customersSubscription?.cancel();
+    final tenantId = _currentTenantId();
+    if (tenantId.isEmpty) {
       if (mounted) {
         setState(() {
-          _customers = snapshot.docs.map((doc) {
-            final data = doc.data();
-            return {...data, 'id': doc.id};
-          }).toList();
+          _customers = [];
+          _filteredCustomers = [];
+          _currentPage = 1;
+        });
+      }
+      return;
+    }
+
+    _customersSubscription = FirestoreService.instance
+        .collection('AMC_user', tenantId: tenantId)
+        .snapshots()
+        .listen((snapshot) {
+      if (mounted) {
+        setState(() {
+          _customers = snapshot.docs
+              .where((doc) {
+                final docTenant =
+                    (doc.data()['tenantId'] ?? '').toString().trim();
+                return docTenant.isEmpty || docTenant == tenantId;
+              })
+              .map((doc) {
+                final data = doc.data();
+                return {...data, 'id': doc.id};
+              })
+              .toList();
 
           final query = _searchController.text.trim();
           if (query.isEmpty) {
@@ -172,8 +260,10 @@ class _AMCCreatePageState extends State<AMCCreatePage>
 
   Future<bool> _checkEmailExists(String email) async {
     try {
+      final tenantId = await _resolveTenantId();
+      if (tenantId.isEmpty) return false;
       final querySnapshot = await FirestoreService.instance
-          .collection('AMC_user')
+          .collection('AMC_user', tenantId: tenantId)
           .where('email', isEqualTo: email.toLowerCase().trim())
           .limit(1)
           .get();
@@ -274,8 +364,12 @@ class _AMCCreatePageState extends State<AMCCreatePage>
     });
 
     try {
+      final tenantId = await _resolveTenantId();
+      if (tenantId.isEmpty) {
+        return 'Organization tenant not found';
+      }
       final querySnapshot = await FirestoreService.instance
-          .collection('AMC_user')
+          .collection('AMC_user', tenantId: tenantId)
           .where('Phone Number', isEqualTo: value)
           .limit(1)
           .get();
@@ -397,8 +491,21 @@ class _AMCCreatePageState extends State<AMCCreatePage>
     );
 
     if (confirmed != true) return;
+    final tenantId = await _resolveTenantId();
+    if (tenantId.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Organization tenant not found. Please log in again.',
+          ),
+          backgroundColor: errorColor,
+        ),
+      );
+      return;
+    }
     await FirestoreService.instance
-        .collection('AMC_user')
+        .collection('AMC_user', tenantId: tenantId)
         .doc(docId)
         .set({
           'isActive': nextActive,
@@ -406,7 +513,7 @@ class _AMCCreatePageState extends State<AMCCreatePage>
           'statusUpdatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
     await AuthStateService.instance.syncUserAccountActiveStatus(
-      tenantId: ThemeService.instance.databaseName,
+      tenantId: tenantId,
       email: email,
       isActive: nextActive,
     );
@@ -557,6 +664,24 @@ class _AMCCreatePageState extends State<AMCCreatePage>
         });
 
         try {
+          final tenantId = await _resolveTenantId();
+          if (tenantId.isEmpty) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: const Text(
+                    'Organization tenant not found. Please log in again.',
+                  ),
+                  backgroundColor: errorColor,
+                ),
+              );
+              setState(() {
+                _isLoading = false;
+              });
+            }
+            return;
+          }
+
           if (_isEditMode) {
             // Update existing account - only password can be changed
             final updateData = <String, dynamic>{};
@@ -567,7 +692,7 @@ class _AMCCreatePageState extends State<AMCCreatePage>
             }
 
             await FirestoreService.instance
-                .collection('AMC_user')
+                .collection('AMC_user', tenantId: tenantId)
                 .doc(_editingDocId)
                 .update(updateData);
 
@@ -584,7 +709,6 @@ class _AMCCreatePageState extends State<AMCCreatePage>
           } else {
             // Create new account (existing logic)
 
-            final tenantId = ThemeService.instance.databaseName;
             final cleanEmail = _emailController.text
                 .replaceAll(RegExp(r'\s+'), '')
                 .trim()
@@ -598,7 +722,7 @@ class _AMCCreatePageState extends State<AMCCreatePage>
                   .get(),
               _checkEmailExists(cleanEmail),
               FirestoreService.instance
-                  .collection('AMC_user')
+                  .collection('AMC_user', tenantId: tenantId)
                   .where('Phone Number', isEqualTo: _phoneController.text)
                   .limit(1)
                   .get(),
@@ -668,7 +792,7 @@ class _AMCCreatePageState extends State<AMCCreatePage>
             String newAmcId;
             try {
               final allDocs = await FirestoreService.instance
-                  .collection('AMC_user')
+                  .collection('AMC_user', tenantId: tenantId)
                   .get();
 
               if (allDocs.docs.isEmpty) {
@@ -697,14 +821,14 @@ class _AMCCreatePageState extends State<AMCCreatePage>
               print('Error generating AMC ID: $e');
               final timestamp = DateTime.now().millisecondsSinceEpoch;
               final count = await FirestoreService.instance
-                  .collection('AMC_user')
+                  .collection('AMC_user', tenantId: tenantId)
                   .get()
                   .then((snapshot) => snapshot.docs.length);
               newAmcId = 'AMC${(count + 1).toString().padLeft(3, '0')}';
             }
 
             await FirestoreService.instance
-                .collection('AMC_user')
+                .collection('AMC_user', tenantId: tenantId)
                 .doc(newAmcId)
                 .set({
                   'email': cleanEmail,
@@ -1587,105 +1711,9 @@ class _AMCCreatePageState extends State<AMCCreatePage>
 
     return Column(
       children: [
-        // Top Domain Hero Banner Card
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            decoration: BoxDecoration(
-              color: primaryColor.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: primaryColor.withValues(alpha: 0.18),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: primaryColor.withValues(alpha: 0.04),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: primaryColor.withValues(alpha: 0.12),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.people_alt_rounded,
-                    color: primaryColor,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Customer Directory',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0F172A),
-                              letterSpacing: -0.4,
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: primaryColor.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '${_filteredCustomers.length} Total',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: primaryColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'View, search, and manage registered customers',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: primaryColor.withValues(alpha: 0.85),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-
         // Search Bar Container
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,

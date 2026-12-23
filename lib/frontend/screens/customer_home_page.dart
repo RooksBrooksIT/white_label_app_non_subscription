@@ -61,7 +61,7 @@ class _CustomerHomePageState extends State<CustomerHomePage> {
   String deviceBrand = '';
   String deviceCondition = '';
 
-  final List<String> jobTypes = ['Service', 'Delivery', 'Product'];
+  final List<String> jobTypes = ['Service', 'Product'];
   String jobType = '';
 
   List<String> deviceTypes = [];

@@ -125,7 +125,7 @@ class _admindashboardState extends State<admindashboard>
 
   void _onThemeChanged() {
     if (mounted) {
-      _loadBrandingLogo();
+      _loadBrandingLogo(forceRefresh: true);
       setState(() {});
     }
   }
@@ -146,6 +146,9 @@ class _admindashboardState extends State<admindashboard>
         forceRefresh: forceRefresh,
       );
       if (mounted && file != null) {
+        if (forceRefresh) {
+          await FileImage(file).evict();
+        }
         if (_cachedLogoFile == null ||
             _cachedLogoFile!.path != file.path ||
             forceRefresh) {
@@ -961,7 +964,7 @@ class _admindashboardState extends State<admindashboard>
         backgroundColor: const Color(0xFFF3E8FF), // Soft lavender
         iconColor: const Color(0xFF9333EA),
         textColor: const Color(0xFF7E22CE),
-        badgeText: '$activeEngineers/$totalEngineers active',
+        badgeText: '$totalEngineers active',
         items: [
           DomainSubItem(
             title: 'Engineers',

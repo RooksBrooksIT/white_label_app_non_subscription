@@ -15,17 +15,20 @@ import 'package:subscription_rooks_app/subscription/subscription_plans_screen.da
 class TicketRemindersSection extends StatefulWidget {
   final ReminderTicketContext ticketContext;
   final Color primaryColor;
+  final bool isCancelled;
 
   const TicketRemindersSection({
     super.key,
     required this.ticketContext,
     required this.primaryColor,
+    this.isCancelled = false,
   });
 
   factory TicketRemindersSection.forCustomer({
     Key? key,
     required customer_var.Customer customer,
     required Color primaryColor,
+    bool isCancelled = false,
     String assignedEmployee = '',
   }) {
     final effectiveAssigned = assignedEmployee.trim().isNotEmpty
@@ -34,6 +37,7 @@ class TicketRemindersSection extends StatefulWidget {
     return TicketRemindersSection(
       key: key,
       primaryColor: primaryColor,
+      isCancelled: isCancelled,
       ticketContext: ReminderTicketContext(
         ticketId: customer.bookingId.trim().isNotEmpty
             ? customer.bookingId.trim()
@@ -455,16 +459,18 @@ class _TicketRemindersSectionState extends State<TicketRemindersSection> {
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => CreateEditReminderScreen(
-                                  ticketContext: widget.ticketContext,
-                                ),
-                              ),
-                            );
-                          },
+                          onPressed: widget.isCancelled
+                              ? null
+                              : () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => CreateEditReminderScreen(
+                                        ticketContext: widget.ticketContext,
+                                      ),
+                                    ),
+                                  );
+                                },
                           icon: const Icon(Icons.add_alert_rounded, size: 18),
                           label: Text(
                             linked.isEmpty

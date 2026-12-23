@@ -1501,12 +1501,10 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
       // 1. Dispatch Customer Notification
       final customerTitle = isRescheduled
           ? 'Service Visit Rescheduled'
-          : 'Engineer Assigned – Service Visit Scheduled';
+          : 'Ticket Assigned';
       final customerBody = isRescheduled
           ? 'Your service visit for ticket $bookingId has been rescheduled to $dateStr at $timeStr.'
-          : 'Your ticket $bookingId has been assigned to Engineer $primaryName. Expected visit: $dateStr at $timeStr.';
-      final customerAssignmentEventId =
-          '${isRescheduled ? 'visit_rescheduled' : 'visit_scheduled'}_${bookingId}_${dateStr}_$timeStr';
+          : 'Your ticket ($bookingId) has been assigned to an engineer.';
 
       await NotificationService.sendNotificationToFirestore(
         audience: 'customer',
@@ -1514,18 +1512,22 @@ class _AssignEngineerPageState extends State<AssignEngineerPage> {
         bookingId: bookingId,
         title: customerTitle,
         body: customerBody,
-        type: isRescheduled ? 'visit_rescheduled' : 'visit_scheduled',
+        type: isRescheduled ? 'visit_rescheduled' : 'ticket_assigned',
+        notificationId:
+            'assignment_${bookingId}_${primaryName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}_${dateStr.replaceAll(' ', '_')}_${timeStr.replaceAll(RegExp(r'[^a-zA-Z0-9]+'), '_')}',
         customerName: widget.customer.customerName,
         engineerName: primaryName,
-        notificationId: customerAssignmentEventId,
         additionalData: {
-          'eventId': customerAssignmentEventId,
+          'eventId':
+            '${isRescheduled ? 'visit_rescheduled' : 'ticket_assigned'}_${bookingId}_${dateStr}_$timeStr',
           'expectedVisitDate': dateStr,
           'expectedVisitTime': timeStr,
           'visitNotes': notes,
           'primaryEngineer': primaryName,
           'primaryEngineerPhone': _selectedEngineerPhone ?? '',
           'helperEngineer': helperName,
+          'customerPhone': widget.customer.mobileNumber,
+          'mobileNumber': widget.customer.mobileNumber,
         },
       );
 

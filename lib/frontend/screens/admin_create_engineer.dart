@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
 import 'admin_dashboard.dart';
 import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
+import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 
 class EngineerManagementPage extends StatefulWidget {
   static Route route() =>
@@ -66,12 +68,74 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
   List<Map<String, dynamic>> _filteredEngineers = [];
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
       _engineersSubscription;
+  String _tenantId = '';
+  int _currentPage = 1;
+  static const int _pageSize = 10;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _tenantId = _sanitizeTenant(ThemeService.instance.databaseName);
+    ThemeService.instance.addListener(_onTenantChanged);
+    _initTenantAndEngineers();
+  }
+
+  String _sanitizeTenant(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || trimmed == 'global_user_directory') {
+      return '';
+    }
+    return trimmed;
+  }
+
+  String _currentTenantId() {
+    final themeTenant = _sanitizeTenant(ThemeService.instance.databaseName);
+    if (themeTenant.isNotEmpty) return themeTenant;
+    return _sanitizeTenant(_tenantId);
+  }
+
+  Future<String> _resolveTenantId() async {
+    final direct = _currentTenantId();
+    if (direct.isNotEmpty) return direct;
+    final prefs = await SharedPreferences.getInstance();
+    final stored = _sanitizeTenant(
+      prefs.getString(AuthStateService.kTenantId) ??
+          prefs.getString(AuthStateService.kAdminOrgCollection) ??
+          prefs.getString(AuthStateService.kDatabaseName) ??
+          '',
+    );
+    if (mounted && stored.isNotEmpty && stored != _tenantId) {
+      setState(() {
+        _tenantId = stored;
+      });
+    }
+    return stored;
+  }
+
+  Future<void> _initTenantAndEngineers() async {
+    final resolved = await _resolveTenantId();
+    if (!mounted) return;
+    if (resolved != _tenantId) {
+      setState(() {
+        _tenantId = resolved;
+      });
+    }
     _subscribeToEngineers();
+  }
+
+  void _onTenantChanged() {
+    final nextTenant = _sanitizeTenant(ThemeService.instance.databaseName);
+    if (nextTenant != _tenantId) {
+      if (!mounted) return;
+      setState(() {
+        _tenantId = nextTenant;
+        _engineers = [];
+        _filteredEngineers = [];
+        _currentPage = 1;
+      });
+      _subscribeToEngineers();
+    }
   }
 
   void _loadForEdit(Map<String, dynamic> engineer) {
@@ -119,6 +183,7 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
   void _filterEngineers(String query) {
     setState(() {
+      _currentPage = 1;
       _applyFilterToEngineers(query);
     });
   }
@@ -665,107 +730,32 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
   }
 
   Widget _buildEngineersList() {
+    final int totalCount = _filteredEngineers.length;
+    final int totalPages =
+        totalCount == 0 ? 1 : (totalCount / _pageSize).ceil();
+    if (_currentPage > totalPages) {
+      _currentPage = totalPages;
+    }
+    if (_currentPage < 1) {
+      _currentPage = 1;
+    }
+
+    final int startIndex = (_currentPage - 1) * _pageSize;
+    final int endIndex = (startIndex + _pageSize > totalCount)
+        ? totalCount
+        : (startIndex + _pageSize);
+    final List<Map<String, dynamic>> pagedEngineers = _filteredEngineers.isEmpty
+        ? []
+        : _filteredEngineers.sublist(
+            startIndex,
+            endIndex.clamp(startIndex, totalCount),
+          );
+
     return Column(
       children: [
-        // Top Domain Hero Banner Card
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            decoration: BoxDecoration(
-              color: primaryColor.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: primaryColor.withValues(alpha: 0.18),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: primaryColor.withValues(alpha: 0.04),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: primaryColor.withValues(alpha: 0.12),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.people_alt_rounded,
-                    color: primaryColor,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Engineer Directory',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0F172A),
-                              letterSpacing: -0.4,
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: primaryColor.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '${_filteredEngineers.length} Active',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: primaryColor,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'View, edit, and manage your service engineers',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: primaryColor.withValues(alpha: 0.85),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-
         // Search Bar Container
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
@@ -861,9 +851,9 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
                   physics: const BouncingScrollPhysics(),
-                  itemCount: _filteredEngineers.length,
+                  itemCount: pagedEngineers.length,
                   itemBuilder: (context, index) {
-                    final engineer = _filteredEngineers[index];
+                    final engineer = pagedEngineers[index];
                     return Container(
                       margin: const EdgeInsets.only(bottom: 12),
                       decoration: BoxDecoration(
@@ -1201,6 +1191,20 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
                   },
                 ),
         ),
+        if (_filteredEngineers.isNotEmpty)
+          SafeArea(
+            top: false,
+            child: CompactPaginationBar(
+              currentPage: _currentPage,
+              totalPages: totalPages,
+              startIndex: startIndex,
+              endIndex: endIndex,
+              totalCount: totalCount,
+              itemLabel: 'engineers',
+              primaryColor: primaryColor,
+              onPageChanged: (p) => setState(() => _currentPage = p),
+            ),
+          ),
       ],
     );
   }
@@ -1223,8 +1227,19 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
   void _subscribeToEngineers() {
     _engineersSubscription?.cancel();
+    final tenantId = _currentTenantId();
+    if (tenantId.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _engineers = [];
+          _filteredEngineers = [];
+          _currentPage = 1;
+        });
+      }
+      return;
+    }
     _engineersSubscription = FirestoreService.instance
-        .collection('EngineerLogin')
+        .collection('EngineerLogin', tenantId: tenantId)
         .orderBy('createdAt', descending: true)
         .snapshots()
         .listen(
@@ -1232,6 +1247,11 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
             if (!mounted) return;
             setState(() {
               _engineers = querySnapshot.docs
+                  .where((doc) {
+                    final docTenant =
+                        (doc.data()['tenantId'] ?? '').toString().trim();
+                    return docTenant.isEmpty || docTenant == tenantId;
+                  })
                   .map((doc) => _mapEngineerDoc(doc.id, doc.data()))
                   .toList();
               _applyFilterToEngineers(_searchController.text);
@@ -1272,8 +1292,24 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
       });
 
       try {
+        final tenantId = await _resolveTenantId();
+        if (tenantId.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text(
+                  'Organization tenant not found. Please log in again.',
+                ),
+                backgroundColor: errorColor,
+              ),
+            );
+          }
+          return;
+        }
+
         final collection = FirestoreService.instance.collection(
           'EngineerLogin',
+          tenantId: tenantId,
         );
 
         if (_isEditing && _editingEngineerId != null) {
@@ -1349,7 +1385,6 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
           }
 
           // Run subscription limit check & username uniqueness check in parallel
-          final tenantId = ThemeService.instance.databaseName;
           final appId = ThemeService.instance.appName;
           final results = await Future.wait([
             FirestoreService.instance.getActiveSubscriptionAppId(
@@ -1499,14 +1534,32 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
     if (confirmed == true) {
       try {
+        final tenantId = await _resolveTenantId();
+        if (tenantId.isEmpty) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text(
+                  'Organization tenant not found. Please log in again.',
+                ),
+                backgroundColor: errorColor,
+              ),
+            );
+          }
+          return;
+        }
+
         await Future.wait([
-          FirestoreService.instance.collection('EngineerLogin').doc(id).set({
+          FirestoreService.instance
+              .collection('EngineerLogin', tenantId: tenantId)
+              .doc(id)
+              .set({
             'isActive': nextActive,
             'status': nextActive ? 'Active' : 'Deactivated',
             'statusUpdatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true)),
           AuthStateService.instance.syncUserAccountActiveStatus(
-            tenantId: ThemeService.instance.databaseName,
+            tenantId: tenantId,
             email: email,
             isActive: nextActive,
           ),
@@ -1556,6 +1609,7 @@ class _EngineerManagementPageState extends State<EngineerManagementPage>
 
   @override
   void dispose() {
+    ThemeService.instance.removeListener(_onTenantChanged);
     _engineersSubscription?.cancel();
     _usernameController.dispose();
     _passwordController.dispose();

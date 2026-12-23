@@ -77,6 +77,10 @@ class _BrandingCustomizationScreenState
   final TextEditingController _appNameController = TextEditingController(
     text: 'ServNex',
   );
+  final TextEditingController _organizationMobileController =
+      TextEditingController();
+  final TextEditingController _organizationEmailController =
+      TextEditingController();
 
   final List<Map<String, Color>> _presetThemes = [
     {'primary': const Color(0xFFC62828), 'secondary': const Color(0xFFFF7070)},
@@ -96,10 +100,12 @@ class _BrandingCustomizationScreenState
   late AnimationController _fadeController;
   bool _isUploadingLogo = false;
   bool _isSavingData = false;
+  bool _isEditing = false;
 
   @override
   void initState() {
     super.initState();
+    _isEditing = !widget.isEditMode;
     final theme = ThemeService.instance;
     _primaryColor = theme.primaryColor;
     _selectedFont = theme.fontFamily;
@@ -139,6 +145,37 @@ class _BrandingCustomizationScreenState
               : null);
 
       if (tenantId != null && tenantId.isNotEmpty) {
+        try {
+          final uid = AuthStateService.instance.currentUser?.uid ?? '';
+          if (uid.isNotEmpty) {
+            final profileDoc = await FirestoreService.instance
+                .collection('users', tenantId: tenantId)
+                .doc(uid)
+                .get();
+            final profile = profileDoc.data() ?? <String, dynamic>{};
+            if (mounted) {
+              setState(() {
+                _organizationMobileController.text =
+                    (profile['organizationMobileNumber'] ??
+                            profile['organizationMobile'] ??
+                            profile['mobileNumber'] ??
+                            profile['phone'] ??
+                            profile['customerMobile'] ??
+                            '')
+                        .toString();
+                _organizationEmailController.text =
+                    (profile['organizationEmail'] ??
+                            profile['email'] ??
+                            AuthStateService.instance.currentUser?.email ??
+                            '')
+                        .toString();
+              });
+            }
+          }
+        } catch (e) {
+          debugPrint('Error fetching organization contact information: $e');
+        }
+
         final doc = await FirestoreService.instance
             .brandingDoc(tenantId: tenantId, appId: 'data')
             .get();
@@ -184,6 +221,8 @@ class _BrandingCustomizationScreenState
   @override
   void dispose() {
     _appNameController.dispose();
+    _organizationMobileController.dispose();
+    _organizationEmailController.dispose();
     _fadeController.dispose();
     super.dispose();
   }
@@ -272,10 +311,31 @@ class _BrandingCustomizationScreenState
 
   Future<void> _handleSaveBranding() async {
     if (_isSavingData) return;
+    if (_appNameController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter an application name.'),
+          backgroundColor: Colors.red,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     setState(() => _isSavingData = true);
 
-    showDialog(
+    final rootNavigator = Navigator.of(context, rootNavigator: true);
+    var loadingDialogOpen = true;
+    void dismissLoadingDialog() {
+      if (!loadingDialogOpen) return;
+      loadingDialogOpen = false;
+      if (rootNavigator.mounted) {
+        rootNavigator.pop();
+      }
+    }
+
+    showDialog<void>(
       context: context,
+      useRootNavigator: true,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -298,7 +358,7 @@ class _BrandingCustomizationScreenState
           ),
         ),
       ),
-    );
+    ).then((_) => loadingDialogOpen = false);
 
     try {
       final tenantId =
@@ -362,8 +422,12 @@ class _BrandingCustomizationScreenState
         final logoUrl = await StorageService.instance.uploadLogo(
           userId: uid,
           file: _logoFile!,
+          tenantId: tenantId,
         );
-        if (logoUrl != null) brandingData['logoUrl'] = logoUrl;
+        if (logoUrl == null || logoUrl.trim().isEmpty) {
+          throw Exception('The company logo upload failed. Please try again.');
+        }
+        brandingData['logoUrl'] = logoUrl;
       } else if (_removeLogo) {
         brandingData['logoUrl'] = null;
       } else if (_existingLogoUrl != null && _existingLogoUrl!.isNotEmpty) {
@@ -376,6 +440,10 @@ class _BrandingCustomizationScreenState
           appId: 'data',
           brandingData: brandingData,
         );
+
+        if (_removeLogo) {
+          await StorageService.instance.removeLogo(tenantId: tenantId);
+        }
 
         ThemeService.instance.updateTheme(
           primary: _primaryColor,
@@ -393,17 +461,13 @@ class _BrandingCustomizationScreenState
         await prefs.setBool('branding_completed', true);
 
         if (!mounted) return;
-        Navigator.pop(context);
+        setState(() => _isEditing = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Brand settings updated successfully!'),
             behavior: SnackBarBehavior.floating,
             backgroundColor: _primaryColor,
           ),
-        );
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (_) => const admindashboard()),
         );
       } else {
         await FirestoreService.instance.saveAppBranding(
@@ -489,7 +553,7 @@ class _BrandingCustomizationScreenState
         }
 
         if (!mounted) return;
-        Navigator.pop(context);
+        dismissLoadingDialog();
 
         await showDialog(
           context: context,
@@ -550,7 +614,6 @@ class _BrandingCustomizationScreenState
     } catch (e) {
       debugPrint('ERROR: $e');
       if (mounted) {
-        Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Error saving branding: $e'),
@@ -560,6 +623,7 @@ class _BrandingCustomizationScreenState
         );
       }
     } finally {
+      dismissLoadingDialog();
       if (mounted) setState(() => _isSavingData = false);
     }
   }
@@ -595,8 +659,10 @@ class _BrandingCustomizationScreenState
                 const SizedBox(height: 24),
 
                 // Main Content Workspace Layout (2-Column on Desktop/Tablet, 1-Column on Mobile)
-                if (isDesktop)
-                  Row(
+                AbsorbPointer(
+                  absorbing: widget.isEditMode && !_isEditing,
+                  child: isDesktop
+                  ? Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // Left Column: Brand Identity & Logo Management
@@ -627,7 +693,7 @@ class _BrandingCustomizationScreenState
                       ),
                     ],
                   )
-                else
+                  :
                   Column(
                     children: [
                       _buildAppInformationCard(),
@@ -640,9 +706,11 @@ class _BrandingCustomizationScreenState
                       const SizedBox(height: 20),
                       _buildLiveApplicationPreview(),
                       const SizedBox(height: 28),
-                      _buildMobileStickySaveButton(),
+                      if (!widget.isEditMode)
+                        _buildMobileStickySaveButton(),
                     ],
                   ),
+                ),
 
                 const SizedBox(height: 48),
               ],
@@ -678,8 +746,14 @@ class _BrandingCustomizationScreenState
         Padding(
           padding: const EdgeInsets.only(right: 16, top: 8, bottom: 8),
           child: ElevatedButton.icon(
-            onPressed: _isSavingData ? null : _handleSaveBranding,
-            icon: _isSavingData
+            onPressed: _isSavingData
+                ? null
+                : (widget.isEditMode && !_isEditing
+                    ? () => setState(() => _isEditing = true)
+                    : _handleSaveBranding),
+            icon: widget.isEditMode && !_isEditing
+                ? const Icon(Icons.edit_rounded, size: 18, color: Colors.white)
+                : _isSavingData
                 ? const SizedBox(
                     width: 16,
                     height: 16,
@@ -690,7 +764,9 @@ class _BrandingCustomizationScreenState
                   )
                 : const Icon(Icons.check_rounded, size: 18, color: Colors.white),
             label: Text(
-              widget.isEditMode ? 'Save Changes' : 'Complete Setup',
+              widget.isEditMode
+                  ? (_isEditing ? 'Save Changes' : 'Edit')
+                  : 'Complete Setup',
               style: const TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 14,
@@ -1026,8 +1102,72 @@ class _BrandingCustomizationScreenState
               prefixIcon: Icon(Icons.apps_rounded, color: _primaryColor),
             ),
           ),
+          const SizedBox(height: 16),
+          _buildReadOnlyOrganizationField(
+            label: 'Organization Mobile Number',
+            controller: _organizationMobileController,
+            icon: Icons.phone_outlined,
+            hint: 'No organization mobile number available',
+          ),
+          const SizedBox(height: 16),
+          _buildReadOnlyOrganizationField(
+            label: 'Organization Email ID',
+            controller: _organizationEmailController,
+            icon: Icons.email_outlined,
+            hint: 'No organization email available',
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildReadOnlyOrganizationField({
+    required String label,
+    required TextEditingController controller,
+    required IconData icon,
+    required String hint,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF0F172A),
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: controller,
+          readOnly: true,
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF0F172A),
+          ),
+          decoration: InputDecoration(
+            hintText: hint,
+            hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 16,
+            ),
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+            ),
+            prefixIcon: Icon(icon, color: _primaryColor),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1079,24 +1219,28 @@ class _BrandingCustomizationScreenState
           prefs.getString('databaseName') ??
           ThemeService.instance.databaseName;
 
-      if (tenantId.isNotEmpty && tenantId != 'global_user_directory') {
+      if (!widget.isEditMode &&
+          tenantId.isNotEmpty &&
+          tenantId != 'global_user_directory') {
         await FirestoreService.instance.clearAppLogo(
           tenantId: tenantId,
           appId: 'data',
         );
       }
 
-      await StorageService.instance.removeLogo(tenantId: tenantId);
-      ThemeService.instance.updateTheme(
-        primary: _primaryColor,
-        secondary: _secondaryColor,
-        backgroundColor: _backgroundColor,
-        isDarkMode: _useDarkMode,
-        fontFamily: _selectedFont,
-        appName: _appNameController.text.trim(),
-        databaseName: tenantId.isNotEmpty ? tenantId : null,
-        clearLogo: true,
-      );
+      if (!widget.isEditMode) {
+        await StorageService.instance.removeLogo(tenantId: tenantId);
+        ThemeService.instance.updateTheme(
+          primary: _primaryColor,
+          secondary: _secondaryColor,
+          backgroundColor: _backgroundColor,
+          isDarkMode: _useDarkMode,
+          fontFamily: _selectedFont,
+          appName: _appNameController.text.trim(),
+          databaseName: tenantId.isNotEmpty ? tenantId : null,
+          clearLogo: true,
+        );
+      }
 
       if (!mounted) return;
       setState(() {

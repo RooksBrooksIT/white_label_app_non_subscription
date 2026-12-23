@@ -554,47 +554,32 @@ class _AdminAttendanceReportsPageState
 
         return Column(
           children: [
-            _buildSummaryCards(
-              presentCount,
-              absentCount,
-              halfDayCount,
-              otCount,
-              uniqueEngineerIds.length,
-              displayDate,
-            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      const Text(
-                        'Details',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 15,
-                          color: Color(0xFF0F172A),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Text(
-                          '${list.length}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF475569),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Attendance Records',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            color: Color(0xFF0F172A),
                           ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 3),
+                        Text(
+                          '$displayDate · ${list.length} ${list.length == 1 ? 'record' : 'records'}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _generateProfessionalPDF(
@@ -607,23 +592,17 @@ class _AdminAttendanceReportsPageState
                       uniqueEngineerIds.length,
                       displayDate,
                     ),
-                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 15, color: Color(0xFFDC2626)),
-                    label: const Text(
-                      'Export PDF',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFDC2626),
-                      ),
-                    ),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                    label: const Text('Export PDF'),
                     style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      side: const BorderSide(color: Color(0xFFFCA5A5)),
-                      backgroundColor: const Color(0xFFFEF2F2),
+                      foregroundColor: const Color(0xFF334155),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      side: const BorderSide(color: Color(0xFFCBD5E1)),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                     ),
                   ),
@@ -631,14 +610,7 @@ class _AdminAttendanceReportsPageState
               ),
             ),
             Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.only(bottom: 20),
-                itemCount: list.length,
-                itemBuilder: (context, index) {
-                  final data = list[index];
-                  return _buildReportItem(data);
-                },
-              ),
+              child: _buildAttendanceDataTable(list),
             ),
           ],
         );
@@ -646,226 +618,86 @@ class _AdminAttendanceReportsPageState
     );
   }
 
-  Widget _buildSummaryCards(
-    int present,
-    int absent,
-    int halfDay,
-    int ot,
-    int totalEngineers,
-    String displayDate,
-  ) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
-      ),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.people_outline_rounded, size: 15, color: Color(0xFF64748B)),
-                  const SizedBox(width: 5),
-                  const Text(
-                    'Staff: ',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
-                  ),
-                  Text(
-                    '$totalEngineers',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
-                  ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.event_outlined, size: 14, color: Color(0xFF64748B)),
-                  const SizedBox(width: 5),
-                  Text(
-                    displayDate,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF334155), fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Divider(height: 1, color: Color(0xFFF1F5F9)),
-          ),
-          Row(
-            children: [
-              _summaryStatItem('Present', present, const Color(0xFF16A34A)),
-              _summaryStatDivider(),
-              _summaryStatItem('Absent', absent, const Color(0xFFDC2626)),
-              _summaryStatDivider(),
-              _summaryStatItem('Half Day', halfDay, const Color(0xFFD97706)),
-              _summaryStatDivider(),
-              _summaryStatItem('OT', ot, const Color(0xFF2563EB)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _summaryStatDivider() {
-    return Container(
-      width: 1,
-      height: 26,
-      color: const Color(0xFFE2E8F0),
-    );
-  }
-
-  Widget _summaryStatItem(String label, int count, Color color) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text(
-            count.toString(),
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 11,
-              color: Color(0xFF64748B),
-              fontWeight: FontWeight.w500,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReportItem(Map<String, dynamic> data) {
-    final date = _parseTimestamp(data['date']).toDate();
-    final status = (data['status'] ?? 'Present') as String;
-    final username = (data['engineerUsername'] ?? 'Staff Member') as String;
-    final remarks = (data['comment'] ?? '').toString();
-
-    Color statusColor = const Color(0xFF16A34A);
-    if (status == 'Absent') statusColor = const Color(0xFFDC2626);
-    if (status == 'HalfDay' || status == 'Half Day') {
-      statusColor = const Color(0xFFD97706);
-    }
-    if (status == 'OT') statusColor = const Color(0xFF2563EB);
-    if (status == 'Leave') statusColor = const Color(0xFF7C3AED);
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3.5),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Center(
-              child: Text(
-                username.isNotEmpty ? username.substring(0, 1).toUpperCase() : 'S',
-                style: TextStyle(
-                  color: statusColor,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
+  Widget _buildAttendanceDataTable(List<Map<String, dynamic>> list) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tableWidth = constraints.maxWidth < 700
+            ? 700.0
+            : constraints.maxWidth;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: tableWidth,
+            child: Table(
+              columnWidths: const {
+                0: FlexColumnWidth(1.25),
+                1: FlexColumnWidth(1.8),
+                2: FlexColumnWidth(1.1),
+                3: FlexColumnWidth(3.2),
+              },
+              border: TableBorder(
+                top: const BorderSide(color: Color(0xFFE2E8F0)),
+                bottom: const BorderSide(color: Color(0xFFE2E8F0)),
+                horizontalInside: const BorderSide(
+                  color: Color(0xFFE2E8F0),
+                  width: 0.7,
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        username,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          color: Color(0xFF0F172A),
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        status,
-                        style: TextStyle(
-                          color: statusColor,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
+                _buildAttendanceTableRow(
+                  const ['Date', 'Employee Name', 'Status', 'Remarks'],
+                  isHeader: true,
                 ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    const Icon(Icons.event_outlined, size: 13, color: Color(0xFF64748B)),
-                    const SizedBox(width: 4),
-                    Text(
-                      DateFormat('dd MMM yyyy (EEE)').format(date),
-                      style: const TextStyle(
-                        color: Color(0xFF64748B),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ],
-                ),
-                if (remarks.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    'Note: $remarks',
-                    style: const TextStyle(
-                      fontStyle: FontStyle.italic,
-                      color: Color(0xFF64748B),
-                      fontSize: 11,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+                ...list.map((data) {
+                  final date = _parseTimestamp(data['date']).toDate();
+                  return _buildAttendanceTableRow([
+                    DateFormat('dd MMM yyyy').format(date),
+                    (data['engineerUsername'] ?? 'Staff Member').toString(),
+                    (data['status'] ?? 'Present').toString(),
+                    (data['comment'] ?? '').toString().trim().isEmpty
+                        ? '—'
+                        : data['comment'].toString().trim(),
+                  ]);
+                }),
               ],
             ),
           ),
-        ],
+        );
+      },
+    );
+  }
+
+  TableRow _buildAttendanceTableRow(
+    List<String> values, {
+    bool isHeader = false,
+  }) {
+    return TableRow(
+      decoration: BoxDecoration(
+        color: isHeader ? const Color(0xFFF8FAFC) : Colors.white,
       ),
+      children: values
+          .map(
+            (value) => Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: isHeader ? 11 : 10,
+              ),
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: isHeader ? 12 : 13,
+                  fontWeight: isHeader ? FontWeight.w700 : FontWeight.w500,
+                  color: isHeader
+                      ? const Color(0xFF334155)
+                      : const Color(0xFF1F2937),
+                ),
+                maxLines: isHeader ? 1 : 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          )
+          .toList(),
     );
   }
 
@@ -961,60 +793,29 @@ class _AdminAttendanceReportsPageState
           },
           build: (context) {
             return [
-              // Summary Section
-              _buildPdfSummaryRow(
-                present: present,
-                absent: absent,
-                halfDay: halfDay,
-                leave: leave,
-                totalEngineers: totalEngineers,
-                ot: ot,
-              ),
-              pw.SizedBox(height: 14),
-
-              // Table Title & Counter Bar
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
                   pw.Text(
-                    'ATTENDANCE LOGS',
+                    'Attendance Records',
                     style: pw.TextStyle(
-                      fontSize: 9.5,
+                      fontSize: 10,
                       fontWeight: pw.FontWeight.bold,
                       color: const PdfColor.fromInt(0xFF0F172A),
-                      letterSpacing: 0.5,
                     ),
                   ),
-                  pw.Container(
-                    padding: const pw.EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: pw.BoxDecoration(
-                      color: const PdfColor.fromInt(0xFFF1F5F9),
-                      borderRadius: const pw.BorderRadius.all(
-                        pw.Radius.circular(4),
-                      ),
-                      border: pw.Border.all(
-                        color: const PdfColor.fromInt(0xFFE2E8F0),
-                        width: 0.6,
-                      ),
-                    ),
-                    child: pw.Text(
-                      '${list.length} ${list.length == 1 ? "Record" : "Records"}',
-                      style: pw.TextStyle(
-                        fontSize: 7.5,
-                        fontWeight: pw.FontWeight.bold,
-                        color: const PdfColor.fromInt(0xFF475569),
-                      ),
+                  pw.Text(
+                    '${list.length} ${list.length == 1 ? "record" : "records"}',
+                    style: const pw.TextStyle(
+                      fontSize: 8,
+                      color: PdfColor.fromInt(0xFF64748B),
                     ),
                   ),
                 ],
               ),
-              pw.SizedBox(height: 6),
+              pw.SizedBox(height: 8),
 
-              // Attendance Details Table
               _buildAttendanceTable(list),
             ];
           },
@@ -1113,7 +914,7 @@ class _AdminAttendanceReportsPageState
                     style: pw.TextStyle(
                       fontSize: 18,
                       fontWeight: pw.FontWeight.bold,
-                      color: const PdfColor.fromInt(0xFF1E3A8A),
+                      color: const PdfColor.fromInt(0xFF0F172A),
                     ),
                   ),
                 pw.Text(
@@ -1134,22 +935,9 @@ class _AdminAttendanceReportsPageState
                 ),
               ],
             ),
-            pw.Container(
-              padding: const pw.EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 7,
-              ),
-              decoration: pw.BoxDecoration(
-                color: const PdfColor.fromInt(0xFFF8FAFC),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-                border: pw.Border.all(
-                  color: const PdfColor.fromInt(0xFFE2E8F0),
-                  width: 0.8,
-                ),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.end,
+              children: [
                   pw.Row(
                     mainAxisSize: pw.MainAxisSize.min,
                     children: [
@@ -1214,160 +1002,30 @@ class _AdminAttendanceReportsPageState
                       ),
                     ],
                   ),
-                ],
-              ),
+              ],
             ),
           ],
         ),
         pw.SizedBox(height: 8),
         pw.Container(
-          height: 1.5,
-          color: const PdfColor.fromInt(0xFF2563EB),
+          height: 1,
+          color: const PdfColor.fromInt(0xFFCBD5E1),
         ),
         pw.SizedBox(height: 10),
       ],
     );
   }
 
-  pw.Widget _buildPdfSummaryRow({
-    required int present,
-    required int absent,
-    required int halfDay,
-    required int leave,
-    required int totalEngineers,
-    required int ot,
-  }) {
-    final cards = <pw.Widget>[
-      _buildPdfSummaryCard(
-        label: 'Present',
-        value: present.toString(),
-        textColor: const PdfColor.fromInt(0xFF15803D),
-        bgColor: const PdfColor.fromInt(0xFFF0FDF4),
-        borderColor: const PdfColor.fromInt(0xFFBBF7D0),
-      ),
-      pw.SizedBox(width: 6),
-      _buildPdfSummaryCard(
-        label: 'Absent',
-        value: absent.toString(),
-        textColor: const PdfColor.fromInt(0xFFB91C1C),
-        bgColor: const PdfColor.fromInt(0xFFFEF2F2),
-        borderColor: const PdfColor.fromInt(0xFFFECACA),
-      ),
-      pw.SizedBox(width: 6),
-      _buildPdfSummaryCard(
-        label: 'Half Day',
-        value: halfDay.toString(),
-        textColor: const PdfColor.fromInt(0xFFB45309),
-        bgColor: const PdfColor.fromInt(0xFFFFFBEB),
-        borderColor: const PdfColor.fromInt(0xFFFDE68A),
-      ),
-      pw.SizedBox(width: 6),
-      _buildPdfSummaryCard(
-        label: 'On Leave',
-        value: leave.toString(),
-        textColor: const PdfColor.fromInt(0xFF1D4ED8),
-        bgColor: const PdfColor.fromInt(0xFFEFF6FF),
-        borderColor: const PdfColor.fromInt(0xFFBFDBFE),
-      ),
-      pw.SizedBox(width: 6),
-      _buildPdfSummaryCard(
-        label: 'Total Engineers',
-        value: totalEngineers.toString(),
-        textColor: const PdfColor.fromInt(0xFF0F172A),
-        bgColor: const PdfColor.fromInt(0xFFF8FAFC),
-        borderColor: const PdfColor.fromInt(0xFFCBD5E1),
-      ),
-    ];
-
-    if (ot > 0) {
-      cards.add(pw.SizedBox(width: 6));
-      cards.add(
-        _buildPdfSummaryCard(
-          label: 'Overtime',
-          value: ot.toString(),
-          textColor: const PdfColor.fromInt(0xFF7C3AED),
-          bgColor: const PdfColor.fromInt(0xFFFAF5FF),
-          borderColor: const PdfColor.fromInt(0xFFE9D5FF),
-        ),
-      );
-    }
-
-    return pw.Row(children: cards);
-  }
-
-  pw.Widget _buildPdfSummaryCard({
-    required String label,
-    required String value,
-    required PdfColor textColor,
-    required PdfColor bgColor,
-    required PdfColor borderColor,
-  }) {
-    return pw.Expanded(
-      child: pw.Container(
-        padding: const pw.EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-        decoration: pw.BoxDecoration(
-          color: bgColor,
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-          border: pw.Border.all(color: borderColor, width: 0.8),
-        ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.center,
-          mainAxisAlignment: pw.MainAxisAlignment.center,
-          children: [
-            pw.Text(
-              value,
-              style: pw.TextStyle(
-                fontSize: 16,
-                fontWeight: pw.FontWeight.bold,
-                color: textColor,
-              ),
-            ),
-            pw.SizedBox(height: 2),
-            pw.Text(
-              label.toUpperCase(),
-              style: pw.TextStyle(
-                fontSize: 6.8,
-                fontWeight: pw.FontWeight.bold,
-                color: const PdfColor.fromInt(0xFF64748B),
-              ),
-              textAlign: pw.TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   pw.Widget _buildAttendanceTable(List<dynamic> list) {
     if (list.isEmpty) {
-      return pw.Container(
-        margin: const pw.EdgeInsets.symmetric(vertical: 24),
-        padding: const pw.EdgeInsets.all(20),
-        alignment: pw.Alignment.center,
-        decoration: pw.BoxDecoration(
-          color: const PdfColor.fromInt(0xFFF8FAFC),
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-          border: pw.Border.all(color: const PdfColor.fromInt(0xFFE2E8F0)),
-        ),
-        child: pw.Column(
-          children: [
-            pw.Text(
-              'No Attendance Records Found',
-              style: pw.TextStyle(
-                fontSize: 11,
-                fontWeight: pw.FontWeight.bold,
-                color: const PdfColor.fromInt(0xFF475569),
-              ),
-            ),
-            pw.SizedBox(height: 3),
-            pw.Text(
-              'There are no attendance records for the selected period and filter.',
-              style: const pw.TextStyle(
-                fontSize: 8.5,
-                color: PdfColor.fromInt(0xFF94A3B8),
-              ),
-            ),
-          ],
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 16),
+        child: pw.Text(
+          'No attendance records found for the selected period and filter.',
+          style: const pw.TextStyle(
+            fontSize: 8.5,
+            color: PdfColor.fromInt(0xFF64748B),
+          ),
         ),
       );
     }
@@ -1376,7 +1034,7 @@ class _AdminAttendanceReportsPageState
       pw.TableRow(
         repeat: true,
         decoration: const pw.BoxDecoration(
-          color: PdfColor.fromInt(0xFF0F172A),
+          color: PdfColor.fromInt(0xFFF1F5F9),
         ),
         children: [
           _pdfTableHeaderCell('Date'),
@@ -1424,14 +1082,8 @@ class _AdminAttendanceReportsPageState
         }
       }
 
-      final isEven = i % 2 == 0;
-      final rowBg = isEven
-          ? const PdfColor.fromInt(0xFFFFFFFF)
-          : const PdfColor.fromInt(0xFFF8FAFC);
-
       rows.add(
         pw.TableRow(
-          decoration: pw.BoxDecoration(color: rowBg),
           children: [
             _pdfTableCell(
               child: pw.Text(
@@ -1454,7 +1106,13 @@ class _AdminAttendanceReportsPageState
             ),
             _pdfTableCell(
               alignment: pw.Alignment.center,
-              child: _pdfStatusBadge(status),
+              child: pw.Text(
+                status,
+                style: const pw.TextStyle(
+                  fontSize: 8,
+                  color: PdfColor.fromInt(0xFF334155),
+                ),
+              ),
             ),
             _pdfTableCell(
               child: remarks.isNotEmpty
@@ -1504,7 +1162,7 @@ class _AdminAttendanceReportsPageState
         text,
         textAlign: align,
         style: pw.TextStyle(
-          color: const PdfColor.fromInt(0xFFFFFFFF),
+          color: const PdfColor.fromInt(0xFF334155),
           fontSize: 8.5,
           fontWeight: pw.FontWeight.bold,
         ),
@@ -1520,52 +1178,6 @@ class _AdminAttendanceReportsPageState
       alignment: alignment,
       padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       child: child,
-    );
-  }
-
-  pw.Widget _pdfStatusBadge(String status) {
-    final clean = status.trim().toLowerCase();
-    PdfColor bg;
-    PdfColor text;
-    PdfColor border;
-
-    if (clean == 'present') {
-      bg = const PdfColor.fromInt(0xFFDCFCE7);
-      text = const PdfColor.fromInt(0xFF15803D);
-      border = const PdfColor.fromInt(0xFF86EFAC);
-    } else if (clean == 'absent') {
-      bg = const PdfColor.fromInt(0xFFFEE2E2);
-      text = const PdfColor.fromInt(0xFFB91C1C);
-      border = const PdfColor.fromInt(0xFFFCA5A5);
-    } else if (clean.contains('half')) {
-      bg = const PdfColor.fromInt(0xFFFEF3C7);
-      text = const PdfColor.fromInt(0xFFB45309);
-      border = const PdfColor.fromInt(0xFFFCD34D);
-    } else if (clean.contains('leave')) {
-      bg = const PdfColor.fromInt(0xFFDBEAFE);
-      text = const PdfColor.fromInt(0xFF1D4ED8);
-      border = const PdfColor.fromInt(0xFF93C5FD);
-    } else {
-      bg = const PdfColor.fromInt(0xFFF1F5F9);
-      text = const PdfColor.fromInt(0xFF475569);
-      border = const PdfColor.fromInt(0xFFCBD5E1);
-    }
-
-    return pw.Container(
-      padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-      decoration: pw.BoxDecoration(
-        color: bg,
-        border: pw.Border.all(color: border, width: 0.6),
-        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-      ),
-      child: pw.Text(
-        status.toUpperCase(),
-        style: pw.TextStyle(
-          fontSize: 7.5,
-          fontWeight: pw.FontWeight.bold,
-          color: text,
-        ),
-      ),
     );
   }
 }

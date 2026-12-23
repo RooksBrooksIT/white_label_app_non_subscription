@@ -1475,7 +1475,8 @@ class NotificationService {
                     (data['audience'] ?? '').toString().trim().toLowerCase();
                 return type != 'test' &&
                     !title.contains('test notification') &&
-                    audience != 'system_lock';
+                    audience != 'system_lock' &&
+                    audience != 'customer';
               })
               .toList();
 

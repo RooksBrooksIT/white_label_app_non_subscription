@@ -9,6 +9,8 @@ import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:subscription_rooks_app/services/auth_state_service.dart';
 import 'package:subscription_rooks_app/services/theme_service.dart';
 import 'package:subscription_rooks_app/utils/pdf_utils.dart';
 import 'package:subscription_rooks_app/utils/responsive_wrapper.dart';
@@ -46,10 +48,13 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
 
   Map<String, Map<String, int>> engineerStatusCounts = {};
   Set<String> allStatuses = {};
+  String _tenantId = '';
 
   @override
   void initState() {
     super.initState();
+    _tenantId = ThemeService.instance.databaseName.trim();
+    _resolveTenantId();
     _animationController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
@@ -74,26 +79,72 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
     super.dispose();
   }
 
+  Future<void> _resolveTenantId() async {
+    String resolved = ThemeService.instance.databaseName.trim();
+    if (resolved.isEmpty || resolved == 'global_user_directory') {
+      final prefs = await SharedPreferences.getInstance();
+      resolved = (prefs.getString(AuthStateService.kTenantId) ??
+              prefs.getString(AuthStateService.kAdminOrgCollection) ??
+              prefs.getString(AuthStateService.kDatabaseName) ??
+              '')
+          .trim();
+    }
+    if (!mounted) return;
+    if (resolved != _tenantId) {
+      setState(() {
+        _tenantId = resolved;
+      });
+    }
+  }
+
+  String _currentTenantId() {
+    final themeTenant = ThemeService.instance.databaseName.trim();
+    if (themeTenant.isNotEmpty && themeTenant != 'global_user_directory') {
+      return themeTenant;
+    }
+    if (_tenantId.isNotEmpty && _tenantId != 'global_user_directory') {
+      return _tenantId;
+    }
+    return '';
+  }
+
   Stream<List<String>> getEngineerUsernames() {
+    final tenantId = _currentTenantId();
+    if (tenantId.isEmpty) {
+      return Stream.value([]);
+    }
     return FirestoreService.instance
-        .collection('EngineerLogin')
+        .collection('EngineerLogin', tenantId: tenantId)
         .snapshots()
         .map((snapshot) {
           return snapshot.docs
+              .where((doc) {
+                final docTenant = (doc.data()['tenantId'] ?? '').toString().trim();
+                return docTenant.isEmpty || docTenant == tenantId;
+              })
               .map(
                 (doc) =>
-                    (doc.data()['Username'] as String).trim().toLowerCase(),
+                    (doc.data()['Username'] ?? '').toString().trim().toLowerCase(),
               )
+              .where((username) => username.isNotEmpty)
               .toList();
         });
   }
 
   Stream<List<Map<String, dynamic>>> getEngineerProfiles() {
+    final tenantId = _currentTenantId();
+    if (tenantId.isEmpty) {
+      return Stream.value([]);
+    }
     return FirestoreService.instance
-        .collection('EngineerLogin')
+        .collection('EngineerLogin', tenantId: tenantId)
         .snapshots()
         .map((snapshot) {
           final profiles = snapshot.docs
+              .where((doc) {
+                final docTenant = (doc.data()['tenantId'] ?? '').toString().trim();
+                return docTenant.isEmpty || docTenant == tenantId;
+              })
               .map((doc) {
                 final data = doc.data();
                 final username = (data['Username'] ?? '').toString().trim();
@@ -160,9 +211,16 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
     List<Map<String, dynamic>> engineerProfiles,
   ) {
     final query = searchQuery.trim().toLowerCase();
+    final tenantId = _currentTenantId();
 
     final filtered = docs.where((doc) {
       final data = doc.data() as Map<String, dynamic>;
+      if (tenantId.isNotEmpty) {
+        final docTenant = (data['tenantId'] ?? '').toString().trim();
+        if (docTenant.isNotEmpty && docTenant != tenantId) {
+          return false;
+        }
+      }
       final assignedEmployee =
           data['assignedEmployee']?.toString().trim().toLowerCase() ?? '';
       if (assignedEmployee.isEmpty) return false;
@@ -1080,6 +1138,12 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
             }
 
             final engineers = snapshot.data ?? [];
+            final validSelectedEngineer = (selectedEngineer != null &&
+                    engineers.any(
+                      (e) => e['username'] == selectedEngineer!.toLowerCase(),
+                    ))
+                ? selectedEngineer!.toLowerCase()
+                : null;
             final items = [
               const DropdownMenuItem<String>(
                 value: null,
@@ -1122,7 +1186,7 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String?>(
                   dropdownColor: Colors.white,
-                  value: selectedEngineer?.toLowerCase(),
+                  value: validSelectedEngineer,
                   hint: Row(
                     children: [
                       Icon(
@@ -2249,6 +2313,10 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
   }
 
   Stream<QuerySnapshot> _buildAdminDetailsStream() {
+    final tenantId = _currentTenantId();
+    if (tenantId.isEmpty) {
+      return const Stream.empty();
+    }
     if (isDateFilterEnabled) {
       if (!isDateRangeMode && selectedDate != null) {
         final startOfDay = Timestamp.fromDate(
@@ -2262,7 +2330,7 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
           ).add(const Duration(days: 1)),
         );
         return FirestoreService.instance
-            .collection('Admin_ticket_entry')
+            .collection('Admin_ticket_entry', tenantId: tenantId)
             .where('timestamp', isGreaterThanOrEqualTo: startOfDay)
             .where('timestamp', isLessThan: endOfDay)
             .snapshots();
@@ -2278,13 +2346,15 @@ class _AdminEngineerReportsState extends State<AdminEngineerReports>
           ).add(const Duration(days: 1)),
         );
         return FirestoreService.instance
-            .collection('Admin_ticket_entry')
+            .collection('Admin_ticket_entry', tenantId: tenantId)
             .where('timestamp', isGreaterThanOrEqualTo: startOfDay)
             .where('timestamp', isLessThan: endOfDay)
             .snapshots();
       }
     }
-    return FirestoreService.instance.collection('Admin_ticket_entry').snapshots();
+    return FirestoreService.instance
+        .collection('Admin_ticket_entry', tenantId: tenantId)
+        .snapshots();
   }
 
   bool _matchesDateFilter(Timestamp? timestamp) {

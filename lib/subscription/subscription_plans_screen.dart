@@ -1608,9 +1608,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(26),
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          child: Column(
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Ribbon Header
@@ -1865,7 +1863,6 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
               ),
             ],
           ),
-        ),
       ),
     );
   }
@@ -2006,34 +2003,58 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
 
         const SizedBox(height: 6),
 
-        // Carousel Slider (Comfortable 560px height for larger typography)
-        SizedBox(
-          height: 560,
-          child: PageView.builder(
-            controller: _pageController,
-            onPageChanged: (index) {
-              setState(() {
-                _selectedPlanIndex = index;
-              });
-            },
-            itemCount: plans.length,
-            itemBuilder: (context, index) {
-              return AnimatedBuilder(
-                animation: _pageController,
-                builder: (context, child) {
-                  double value = 1.0;
-                  if (_pageController.position.haveDimensions) {
-                    value = _pageController.page! - index;
-                    value = (1 - (value.abs() * 0.08)).clamp(0.9, 1.0);
-                  }
-                  return Transform.scale(
-                    scale: value,
-                    child: _buildPricingCard(plans[index]),
+        // Carousel Slider (Auto-sized to tallest card so cards never scroll internally)
+        Stack(
+          children: [
+            IgnorePointer(
+              child: Opacity(
+                opacity: 0,
+                child: Stack(
+                  children: plans
+                      .map(
+                        (plan) => Center(
+                          child: FractionallySizedBox(
+                            widthFactor: _pageController.viewportFraction,
+                            child: _buildPricingCard(plan),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: PageView.builder(
+                controller: _pageController,
+                onPageChanged: (index) {
+                  setState(() {
+                    _selectedPlanIndex = index;
+                  });
+                },
+                itemCount: plans.length,
+                itemBuilder: (context, index) {
+                  return AnimatedBuilder(
+                    animation: _pageController,
+                    builder: (context, child) {
+                      double value = 1.0;
+                      if (_pageController.position.haveDimensions) {
+                        value = _pageController.page! - index;
+                        value = (1 - (value.abs() * 0.08)).clamp(0.9, 1.0);
+                      }
+                      return Transform.scale(
+                        scale: value,
+                        alignment: Alignment.topCenter,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: _buildPricingCard(plans[index]),
+                        ),
+                      );
+                    },
                   );
                 },
-              );
-            },
-          ),
+              ),
+            ),
+          ],
         ),
 
         const SizedBox(height: 6),
@@ -2657,9 +2678,7 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(24),
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            child: Column(
+          child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Popular / Ribbon Header
@@ -3099,7 +3118,6 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen>
                 ),
               ],
             ),
-          ),
         ),
       ),
     );

@@ -1,6 +1,11 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
+import 'package:open_file/open_file.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:subscription_rooks_app/services/firestore_service.dart';
 import 'package:subscription_rooks_app/widgets/compact_pagination_bar.dart';
 import 'package:intl/intl.dart';
@@ -377,6 +382,63 @@ class AdminPage_CusDetails extends StatefulWidget {
 }
 
 class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
+  final Set<String> _downloadingCustomerFiles = <String>{};
+
+  Future<void> _downloadCustomerFile(String url, String fileName) async {
+    if (_downloadingCustomerFiles.contains(url)) return;
+    setState(() => _downloadingCustomerFiles.add(url));
+    try {
+      if (kIsWeb) {
+        final uri = Uri.parse(url);
+        if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          throw Exception('Could not open the file in your browser.');
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('File opened in browser')),
+          );
+        }
+        return;
+      }
+
+      final response = await http.get(Uri.parse(url));
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+        throw Exception('The file could not be downloaded.');
+      }
+      final directory =
+          await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+      final safeName = fileName
+          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+          .trim();
+      final localFile = File('${directory.path}/$safeName');
+      await localFile.writeAsBytes(response.bodyBytes, flush: true);
+      await OpenFile.open(localFile.path);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Downloaded $safeName'),
+            action: SnackBarAction(
+              label: 'Open',
+              onPressed: () => OpenFile.open(localFile.path),
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Download failed: $error'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingCustomerFiles.remove(url));
+    }
+  }
+
   static const int _pageSize = 10;
 
   final TextEditingController _searchController = TextEditingController();
@@ -1310,7 +1372,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
               if (totalVisibleCount > 0) ...[
                 const SizedBox(height: 4),
                 _buildPaginationBar(
-                  currentPage: pagination.currentPage,
+                  currentPage: pagination.currentPage, 
                   totalPages: pagination.totalPages,
                   startIndex: pagination.startIndex,
                   endIndex: pagination.endIndex,
@@ -2158,6 +2220,167 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
     );
   }
 
+  Widget _buildCustomerUploadedFilesSection(
+    BuildContext context,
+    customer_var.Customer customer,
+    Stream<DocumentSnapshot> ticketEntryStream,
+    Color primaryColor,
+  ) {
+    return StreamBuilder<DocumentSnapshot>(
+      stream: ticketEntryStream,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData || !snapshot.data!.exists) {
+          return const SizedBox.shrink();
+        }
+
+        final ticketData = snapshot.data!.data() as Map<String, dynamic>?;
+        if (ticketData == null) return const SizedBox.shrink();
+
+        final savedTicketId = (ticketData['bookingId'] ??
+                ticketData['ticketId'] ??
+                ticketData['ticketNumber'] ??
+                '')
+            .toString()
+            .trim();
+        final savedCustomerId = (ticketData['customerId'] ??
+                ticketData['customerid'] ??
+                ticketData['id'] ??
+                ticketData['Id'] ??
+                '')
+            .toString()
+            .trim();
+        if (savedTicketId != customer.bookingId ||
+            (savedCustomerId.isNotEmpty &&
+                savedCustomerId.toLowerCase() !=
+                    customer.customerid.trim().toLowerCase())) {
+          return const SizedBox.shrink();
+        }
+
+        final files = <Map<String, dynamic>>[];
+        final rawFiles = ticketData['uploadedFiles'];
+        if (rawFiles is List) {
+          for (final rawFile in rawFiles) {
+            if (rawFile is Map) {
+              final file = Map<String, dynamic>.from(rawFile);
+              final url = (file['url'] ?? file['downloadUrl'] ?? '')
+                  .toString()
+                  .trim();
+              if (url.startsWith('https://') || url.startsWith('http://')) {
+                files.add({...file, 'url': url});
+              }
+            }
+          }
+        }
+
+        final legacyUrl = customer.customerFileUrl?.trim() ?? '';
+        if (legacyUrl.isNotEmpty &&
+            legacyUrl != 'N/A' &&
+            !files.any((file) => file['url'] == legacyUrl)) {
+          files.add({'url': legacyUrl});
+        }
+        if (files.isEmpty) return const SizedBox.shrink();
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Customer Uploaded Files',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ...files.map((file) {
+                  final url = file['url'].toString();
+                  final uri = Uri.tryParse(url);
+                  final urlName = uri?.pathSegments.isNotEmpty == true
+                      ? Uri.decodeComponent(uri!.pathSegments.last)
+                      : '';
+                  final name = (file['name'] ?? file['fileName'] ?? urlName)
+                      .toString();
+                  final dotIndex = name.lastIndexOf('.');
+                  final fileType = dotIndex >= 0 && dotIndex < name.length - 1
+                      ? name.substring(dotIndex + 1).toUpperCase()
+                      : 'FILE';
+                  final rawDate = file['uploadedAt'] ??
+                      file['timestamp'] ??
+                      file['createdAt'];
+                  DateTime? uploadedAt;
+                  if (rawDate is Timestamp) uploadedAt = rawDate.toDate();
+                  if (rawDate is DateTime) uploadedAt = rawDate;
+                  if (rawDate is String) {
+                    uploadedAt = DateTime.tryParse(rawDate);
+                  }
+
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: Icon(
+                      fileType == 'PDF'
+                          ? Icons.picture_as_pdf_rounded
+                          : Icons.attach_file_rounded,
+                      color: primaryColor,
+                    ),
+                    title: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '$fileType${uploadedAt == null ? '' : ' • ${DateFormat('dd MMM yyyy').format(uploadedAt)}'}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Download file',
+                          onPressed: _downloadingCustomerFiles.contains(url)
+                              ? null
+                              : () => _downloadCustomerFile(url, name),
+                          icon: _downloadingCustomerFiles.contains(url)
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: primaryColor,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.download_rounded,
+                                  size: 19,
+                                ),
+                          color: primaryColor,
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildTicketDetailSheet(
     BuildContext context,
     customer_var.Customer customer,
@@ -2413,26 +2636,80 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                   ],
                                 ),
                               ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: statusColor.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: statusColor.withValues(alpha: 0.3),
-                                  ),
-                                ),
-                                child: Text(
-                                  displayStatus,
-                                  style: TextStyle(
-                                    color: statusColor,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 12,
-                                  ),
-                                ),
+                              StreamBuilder<DocumentSnapshot>(
+                                stream: ticketEntryStream,
+                                builder: (context, snapshot) {
+                                  final latestData =
+                                      snapshot.data?.data()
+                                          as Map<String, dynamic>? ??
+                                      {};
+                                  final latestAdminStatus =
+                                      (latestData['adminStatus'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .toLowerCase();
+                                  final latestEngineerStatus =
+                                      (latestData['engineerStatus'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .toLowerCase();
+                                  final latestEngineer =
+                                      (latestData['assignedEmployee'] ??
+                                              latestData['assignedEngineer'] ??
+                                              '')
+                                          .toString()
+                                          .trim();
+                                  final explicitlyUnassigned =
+                                      latestAdminStatus == 'not assigned' ||
+                                      latestAdminStatus == 'unassigned' ||
+                                      latestEngineerStatus == 'not assigned' ||
+                                      latestEngineerStatus == 'unassigned';
+                                  final hasLatestAssignment =
+                                      latestAdminStatus == 'assigned' ||
+                                      latestEngineerStatus == 'assigned' ||
+                                      (latestAdminStatus.isEmpty &&
+                                          latestEngineerStatus.isEmpty &&
+                                          latestEngineer.isNotEmpty &&
+                                          latestEngineer.toLowerCase() !=
+                                              'not assigned' &&
+                                          latestEngineer.toLowerCase() !=
+                                              'unassigned');
+                                  final liveStatus = hasLatestAssignment &&
+                                          !explicitlyUnassigned &&
+                                          !isCompleted &&
+                                          !isCanceled &&
+                                          !isAppointment
+                                      ? 'Assigned'
+                                      : displayStatus;
+                                  final liveStatusColor = liveStatus == 'Assigned'
+                                      ? const Color(0xFF0984E3)
+                                      : statusColor;
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: liveStatusColor.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: liveStatusColor.withValues(
+                                          alpha: 0.3,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      liveStatus,
+                                      style: TextStyle(
+                                        color: liveStatusColor,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -2664,26 +2941,60 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                 color: Color(0xFFF1F5F9),
                                 height: 16,
                               ),
-                              _buildDetailGridRow(
-                                'Assigned Engineer',
-                                assignedEmployee,
-                                customValue: Row(
+                              StreamBuilder<DocumentSnapshot>(
+                                stream: ticketEntryStream,
+                                builder: (context, snapshot) {
+                                  final latestData =
+                                      snapshot.data?.data()
+                                          as Map<String, dynamic>?;
+                                  final latestEngineer =
+                                      (latestData?['assignedEmployee'] ??
+                                              latestData?['assignedEngineer'] ??
+                                              assignedEmployee)
+                                          .toString()
+                                          .trim();
+                                  final latestAdminStatus =
+                                      (latestData?['adminStatus'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .toLowerCase();
+                                  final latestEngineerStatus =
+                                      (latestData?['engineerStatus'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .toLowerCase();
+                                  final explicitlyUnassigned =
+                                      latestAdminStatus == 'not assigned' ||
+                                      latestAdminStatus == 'unassigned' ||
+                                      latestEngineerStatus == 'not assigned' ||
+                                      latestEngineerStatus == 'unassigned';
+                                  final displayEngineer =
+                                      explicitlyUnassigned ||
+                                          latestEngineer.isEmpty ||
+                                          latestEngineer.toLowerCase() == 'null'
+                                      ? 'Not Assigned'
+                                      : latestEngineer;
+                                  return _buildDetailGridRow(
+                                    'Assigned Engineer',
+                                    displayEngineer,
+                                    customValue: Row(
                                   mainAxisAlignment: MainAxisAlignment.end,
                                   children: [
                                     Text(
-                                      assignedEmployee,
+                                      displayEngineer,
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
                                         color:
-                                            assignedEmployee != 'Not Assigned'
+                                            displayEngineer != 'Not Assigned' &&
+                                                displayEngineer != 'Unassigned'
                                             ? const Color(0xFF0984E3)
                                             : const Color(0xFF94A3B8),
                                       ),
                                     ),
-                                    if (assignedEmployee.isNotEmpty &&
-                                        assignedEmployee != 'Not Assigned' &&
-                                        assignedEmployee != 'Unassigned') ...[
+                                    if (displayEngineer.isNotEmpty &&
+                                        displayEngineer != 'Not Assigned' &&
+                                        displayEngineer != 'Unassigned') ...[
                                       const SizedBox(width: 8),
                                       GestureDetector(
                                         onTap: () {
@@ -2692,10 +3003,9 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                             MaterialPageRoute(
                                               builder: (context) =>
                                                   AdminGeoLocationScreen(
-                                                    engineerId:
-                                                        assignedEmployee,
+                                                    engineerId: displayEngineer,
                                                     engineerName:
-                                                        assignedEmployee,
+                                                        displayEngineer,
                                                     bookingDocId: docId,
                                                     customerLat: customerLat,
                                                     customerLng: customerLng,
@@ -2740,7 +3050,9 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                       ),
                                     ],
                                   ],
-                                ),
+                                    ),
+                                  );
+                                },
                               ),
                               if (helperEngineer.isNotEmpty) ...[
                                 const Divider(
@@ -2868,62 +3180,18 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                         TicketRemindersSection.forCustomer(
                           customer: customer,
                           primaryColor: primaryColor,
+                          isCancelled: isCanceled,
                           assignedEmployee: assignedEmployee,
                         ),
 
                         const SizedBox(height: 20),
 
-                        // Optional Attachment Action
-                        if (customer.customerFileUrl != null &&
-                            customer.customerFileUrl!.isNotEmpty &&
-                            customer.customerFileUrl != 'N/A') ...[
-                          SizedBox(
-                            width: double.infinity,
-                            child: ElevatedButton.icon(
-                              onPressed: () async {
-                                final url = Uri.parse(
-                                  customer.customerFileUrl!,
-                                );
-                                if (await canLaunchUrl(url)) {
-                                  await launchUrl(
-                                    url,
-                                    mode: LaunchMode.externalApplication,
-                                  );
-                                } else {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Could not open file'),
-                                    ),
-                                  );
-                                }
-                              },
-                              icon: const Icon(
-                                Icons.file_download_rounded,
-                                size: 18,
-                                color: Colors.white,
-                              ),
-                              label: const Text(
-                                'View Attachment',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF0984E3),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                elevation: 0,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
+                        _buildCustomerUploadedFilesSection(
+                          context,
+                          customer,
+                          ticketEntryStream,
+                          primaryColor,
+                        ),
 
                         // Main Action Buttons Bar
                         StreamBuilder<DocumentSnapshot>(
@@ -3360,48 +3628,7 @@ class _AdminPage_CusDetailsState extends State<AdminPage_CusDetails> {
                                             ),
                                             elevation: 0,
                                           ),
-                                          onPressed: () async {
-                                            try {
-                                              final docRef = FirestoreService
-                                                  .instance
-                                                  .collection(
-                                                    'Admin_ticket_entry',
-                                                  )
-                                                  .doc(customer.bookingId);
-                                              final docSnapshot = await docRef
-                                                  .get();
-                                              if (docSnapshot.exists) {
-                                                final data =
-                                                    docSnapshot.data() ?? {};
-                                                Map<String, dynamic>
-                                                updateData = {
-                                                  'adminStatus': 'Assigned',
-                                                };
-                                                if (!data.containsKey(
-                                                  'engineerStatus',
-                                                )) {
-                                                  updateData['engineerStatus'] =
-                                                      'Open';
-                                                }
-                                                await docRef.update(updateData);
-                                              } else {
-                                                await docRef.set({
-                                                  'adminStatus': 'Assigned',
-                                                  'engineerStatus': 'Open',
-                                                });
-                                              }
-                                            } catch (e) {
-                                              ScaffoldMessenger.of(
-                                                context,
-                                              ).showSnackBar(
-                                                SnackBar(
-                                                  content: Text(
-                                                    'Failed to update status: $e',
-                                                  ),
-                                                ),
-                                              );
-                                              return;
-                                            }
+                                          onPressed: () {
                                             Navigator.pop(context);
                                             _navigateToAssignPage(customer);
                                           },

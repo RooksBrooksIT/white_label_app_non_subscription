@@ -461,7 +461,6 @@ class _AMCTrackMyServiceState extends State<AMCTrackMyService> {
               );
             },
           ),
-          if (showBanner) _buildFloatingBanner(),
         ],
       ),
     );
@@ -1330,6 +1329,29 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
     }
 
     final lowerStatus = status.toLowerCase().trim();
+    final adminStatus =
+        data?['adminStatus']?.toString().toLowerCase().trim() ?? '';
+    final engineerStatus =
+        data?['engineerStatus']?.toString().toLowerCase().trim() ?? '';
+    final hasAssignedEngineer =
+        _extractAssignedEngineerName(data ?? {}).isNotEmpty;
+    final explicitlyUnassigned =
+        adminStatus == 'not assigned' ||
+        adminStatus == 'unassigned' ||
+        engineerStatus == 'not assigned' ||
+        engineerStatus == 'unassigned';
+    if (explicitlyUnassigned ||
+        (!hasAssignedEngineer &&
+            (lowerStatus.isEmpty ||
+                lowerStatus == 'open' ||
+                lowerStatus == 'assigned' ||
+                adminStatus == 'assigned'))) {
+      return _StatusInfo('NOT ASSIGNED', const Color(0xFFDC2626));
+    }
+    if (hasAssignedEngineer &&
+        (lowerStatus.isEmpty || lowerStatus == 'open')) {
+      return _StatusInfo('ASSIGNED', const Color(0xFF0284C7));
+    }
     switch (lowerStatus) {
       case 'delivered':
         return _StatusInfo('DELIVERED', const Color(0xFF059669));
@@ -1584,7 +1606,9 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
     final bool hasAssignedEngineer =
         assignedEngineer != null &&
         assignedEngineer.toString().trim().isNotEmpty &&
-        assignedEngineer.toString().toLowerCase() != 'not assigned';
+        !['not assigned', 'unassigned', 'null', 'n/a'].contains(
+          assignedEngineer.toString().trim().toLowerCase(),
+        );
 
     final bool isDelivered =
         data['orderDelivered'] == true ||
@@ -1619,11 +1643,13 @@ class _ExpandableTicketCardState extends State<_ExpandableTicketCard> {
         engineerStatus.contains('approval') ||
         isCompleted;
 
+    final bool explicitlyUnassigned =
+        adminStatus == 'not assigned' ||
+        adminStatus == 'unassigned' ||
+        engineerStatus == 'not assigned' ||
+        engineerStatus == 'unassigned';
     final bool isAssigned =
-        hasAssignedEngineer ||
-        adminStatus == 'assigned' ||
-        engineerStatus == 'assigned' ||
-        isInProgress;
+        !explicitlyUnassigned && (hasAssignedEngineer || isInProgress);
 
     int currentStep = 0; // 0: Raised
     if (isAssigned) currentStep = 1; // 1: Assigned
@@ -3827,15 +3853,26 @@ class _CancelTicketDialogState extends State<CancelTicketDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
       elevation: 24,
-      child: Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(28),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: (MediaQuery.sizeOf(context).height -
+                  MediaQuery.viewInsetsOf(context).bottom -
+                  48)
+              .clamp(0.0, double.infinity)
+              .toDouble(),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(28),
+          ),
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -3880,6 +3917,7 @@ class _CancelTicketDialogState extends State<CancelTicketDialog> {
             TextField(
               controller: _reasonController,
               maxLines: 3,
+              scrollPadding: const EdgeInsets.only(bottom: 24),
               style: const TextStyle(fontSize: 14),
               decoration: InputDecoration(
                 hintText: 'Enter reason here...',
@@ -3963,7 +4001,9 @@ class _CancelTicketDialogState extends State<CancelTicketDialog> {
                 ),
               ],
             ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -4799,12 +4839,13 @@ class _AMCCustomerMainPageState extends State<AMCCustomerMainPage> {
                     Text(
                       "Hello, $userName 👋",
                       style: const TextStyle(
-                        fontSize: 19,
+                        fontSize: 16,
                         fontWeight: FontWeight.w900,
                         color: Colors.white,
                         letterSpacing: -0.4,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
+                      softWrap: true,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],

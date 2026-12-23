@@ -28,11 +28,17 @@ class StorageService {
   Future<String?> uploadLogo({
     required String userId,
     required File file,
+    String? tenantId,
   }) async {
     print('StorageService: Starting upload for user $userId');
     try {
-      final tenantId = ThemeService.instance.databaseName;
-      final path = 'images/$tenantId/branding/logo.png';
+      final effectiveTenantId =
+          (tenantId ?? ThemeService.instance.databaseName).trim();
+      if (effectiveTenantId.isEmpty ||
+          effectiveTenantId == 'global_user_directory') {
+        throw StateError('Cannot upload branding logo without a tenant ID.');
+      }
+      final path = 'images/$effectiveTenantId/branding/logo.png';
       print('StorageService: Uploading to path: $path');
 
       if (!await file.exists()) {
@@ -48,7 +54,7 @@ class StorageService {
       try {
         await cacheLogoFile(
           file: file,
-          tenantId: tenantId,
+          tenantId: effectiveTenantId,
           logoUrl: downloadUrl,
         );
       } catch (e) {

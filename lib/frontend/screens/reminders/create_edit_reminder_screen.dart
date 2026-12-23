@@ -227,14 +227,6 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
     }
     _mainCategory = tc.suggestedMainCategory;
     _subcategory = tc.suggestedSubcategory;
-    if (_selectedMainCategoryId == null || _selectedMainCategoryId!.isEmpty) {
-      _showSnack('Please select or add a Main Category.', isError: true);
-      return;
-    }
-    if (_selectedSubcategoryId == null || _selectedSubcategoryId!.isEmpty) {
-      _showSnack('Please select or add a Subcategory.', isError: true);
-      return;
-    }
     if (_catMeta.startDateRequired && _startDate == null) {
       final now = DateTime.now();
       _startDate = DateTime(now.year, now.month, now.day);
@@ -543,6 +535,14 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
             break;
           }
         }
+      } else if (widget.ticketContext != null) {
+        final target = widget.ticketContext!.suggestedMainCategory;
+        for (final c in cats) {
+          if (c.id == target || c.name.toLowerCase() == target.toLowerCase()) {
+            matched = c;
+            break;
+          }
+        }
       }
       matched ??= cats.isNotEmpty ? cats.first : null;
 
@@ -556,7 +556,8 @@ class _CreateEditReminderBodyState extends State<_CreateEditReminderBody> {
       if (matched != null) {
         await _loadSubcategoriesFor(
           matched.id,
-          preselectName: existing?.subcategory,
+          preselectName:
+              existing?.subcategory ?? widget.ticketContext?.suggestedSubcategory,
         );
       } else {
         setState(() {

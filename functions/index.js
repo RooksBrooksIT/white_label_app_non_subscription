@@ -1409,21 +1409,76 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
       .collection("notifications")
       .doc(assignEventId);
 
-    // Atomically claim assignment dispatches. Customer notification is sent by
-    // the Confirm & Save client flow after it verifies both saved ticket copies.
+    const custId = (
+      newData.id ||
+      newData.Id ||
+      newData.customerId ||
+      newData.customerid ||
+      newData.userId ||
+      newData.mobileNumber ||
+      newData.customerPhone ||
+      ""
+    )
+      .toString()
+      .trim();
+    const customerPayloadData = {
+      type: "ticket_assigned",
+      notificationType: "ticket_assigned",
+      eventId: assignEventId,
+      notificationId: assignEventId,
+      bookingId: String(bookingId),
+      ticketId: String(bookingId),
+      tenantId: String(tenantId),
+      engineerName: String(newEng),
+      engineerId: String(newEngineerId),
+      expectedVisitDate: String(newData.expectedVisitDate || ""),
+      expectedVisitTime: String(newData.expectedVisitTime || ""),
+      customerId: String(custId),
+      customerPhone: String(
+        newData.mobileNumber || newData.customerPhone || "",
+      ),
+      customerName: String(newData.customerName || ""),
+      role: "customer",
+      screen: "amc_main",
+    };
+
+    // Atomically claim the assignment notification before dispatching any pushes
     const claimedAssign = await admin.firestore().runTransaction(async (tx) => {
       const existingAssign = await tx.get(assignNotifRef);
       if (existingAssign.exists) {
         return false;
       }
-      tx.set(assignNotifRef, {
-        audience: "system_lock",
-        bookingId: String(bookingId),
-        eventId: assignEventId,
-        fcmProcessed: true,
-        seen: true,
-        timestamp: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      if (custId) {
+        tx.set(assignNotifRef, {
+          audience: "customer",
+          tenantId: String(tenantId),
+          customerId: String(custId),
+          customerPhone: String(
+            newData.mobileNumber || newData.customerPhone || "",
+          ),
+          customerName: String(newData.customerName || ""),
+          bookingId: String(bookingId),
+          ticketId: String(bookingId),
+          eventId: assignEventId,
+          title: "Ticket Assigned",
+          body: `Your ticket (${bookingId}) has been assigned to ${newEng}${newData.expectedVisitDate || newData.expectedVisitTime ? `. Expected visit: ${[newData.expectedVisitDate, newData.expectedVisitTime].filter(Boolean).join(" at ")}.` : "."}`,
+          type: "ticket_assigned",
+          timestamp: admin.firestore.FieldValue.serverTimestamp(),
+          seen: false,
+          fcmProcessed: true,
+          fcmProcessedAt: admin.firestore.FieldValue.serverTimestamp(),
+          additionalData: customerPayloadData,
+        });
+      } else {
+        tx.set(assignNotifRef, {
+          audience: "system_lock",
+          bookingId: String(bookingId),
+          eventId: assignEventId,
+          fcmProcessed: true,
+          seen: true,
+          timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
       return true;
     });
 
@@ -1499,6 +1554,17 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
         );
       }
 
+      // Notify Customer
+      if (custId) {
+        const customerPayload = {
+          notification: {
+            title: "Ticket Assigned",
+            body: `Your ticket (${bookingId}) has been assigned to ${newEng}${newData.expectedVisitDate || newData.expectedVisitTime ? `. Expected visit: ${[newData.expectedVisitDate, newData.expectedVisitTime].filter(Boolean).join(" at ")}.` : "."}`,
+          },
+          data: customerPayloadData,
+        };
+        await sendNotification(tenantId, appId, "customer", custId, customerPayload);
+      }
     } else {
       console.log(`[IDEMPOTENT] Assignment notification ${assignEventId} already claimed; skipping duplicate.`);
     }
@@ -1528,13 +1594,6 @@ async function processTicketStatusUpdate(tenantId, appId, bookingId, newData, ol
     // Avoid sending a second "Ticket Assigned" notification when assignment was already handled above or by client
     if (statusChanged && newStatus === "assigned" && (isNewAssignment || clientHandledAssignment) && !isEngineerUpdate) {
         console.log(`[NOTIF DEDUP] Skipping duplicate 'assigned' status notification for #${bookingId}`);
-        return;
-    }
-    // Ticket Assigned is emitted by the Confirm & Save flow after its server
-    // read-back verifies the completed assignment. Do not infer it from a
-    // status-only write here.
-    if (statusChanged && newStatus === "assigned" && !clientHandledAssignment && !isEngineerUpdate) {
-        console.log(`[NOTIF GATE] Skipping unconfirmed assignment status notification for #${bookingId}`);
         return;
     }
 
@@ -1870,6 +1929,7 @@ const handleNotificationDocument = functions
       },
     };
 
+    let customerFcmDelivered = false;
     try {
       if (audience === "engineer") {
         payload._excludeTokens = new Set();
@@ -1934,13 +1994,14 @@ const handleNotificationDocument = functions
               data.customerPhone || data.mobileNumber,
             );
           }
-          await sendNotification(
+          const delivery = await sendNotification(
             tenantId,
             appId,
             "customer",
             customerId,
             payload,
           );
+          customerFcmDelivered = delivery.sentCount > 0;
         }
       } else if (audience === "admin") {
         if (type === "new_ticket" && bookingId) {
@@ -1976,7 +2037,13 @@ const handleNotificationDocument = functions
       }
 
       await snap.ref.update({
-        fcmProcessed: true,
+        // The customer app uses this flag to decide whether it should show
+        // the persisted assignment locally. Only suppress that fallback
+        // after FCM accepts delivery to a customer device.
+        fcmProcessed:
+          audience === "customer" && type === "ticket_assigned"
+            ? customerFcmDelivered
+            : true,
         fcmProcessedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
     } catch (err) {
@@ -4001,6 +4068,11 @@ const iciciFunctions = require("./src/iciciPaymentFunctions");
 // Primary payment initiation endpoint — handles CARD, NETBANKING, UPI
 const { createPaymentSession } = require("./src/createPaymentSession");
 
+// ===== EMAIL VERIFICATION OTP =====
+const {
+  sendEmailVerificationOTP,
+} = require("./src/sendEmailVerificationOTP");
+
 // ===== REMINDERS MODULE FUNCTIONS =====
 const remindersFunctions = require("./src/remindersFunctions")({
   getTenantBranding,
@@ -4040,6 +4112,7 @@ exports.transitionReminderStatus = remindersFunctions.transitionReminderStatus;
 // OTP & Account
 exports.sendOTP = sendOTP;
 exports.verifyOTPAndResetPassword = verifyOTPAndResetPassword;
+exports.sendEmailVerificationOTP = sendEmailVerificationOTP;
 
 // ICICI Payment Gateway
 exports.processRefund = iciciFunctions.processRefund;
